@@ -313,3 +313,20 @@ fn extra_edge_vertices_do_not_multiply_identical_meetings() {
     assert!(split(0.0).is_like(&plain));
     assert!(!plain.is_like(&split(0.0001)));
 }
+
+#[test]
+fn milling_another_tooth_does_not_fill_the_undercut() {
+    let mut profile = Outline::drawn(&gear(1.0, 10, 0.05, false)).expect("pinion");
+    // Cutter trace on the 0.164 rad ray leaves air at 4.45 mm.
+    let in_pocket = |o: &Outline| o.at_tooth(0, 0.164, 4.45);
+    assert!(!in_pocket(&profile));
+    let half = PI / 10.0;
+    // Mill tooth 3 to the 5 - 1.25 mm root.
+    profile
+        .kinds
+        .push(Tooth::new(vec![[-half, 3.75], [0.0, 3.75], [half, 3.75]]));
+    profile.of[3] = 1;
+    assert!(profile.at_tooth(0, 0.0, 4.45));
+    assert!(!profile.at_tooth(3, 0.0, 4.45));
+    assert!(!in_pocket(&profile));
+}

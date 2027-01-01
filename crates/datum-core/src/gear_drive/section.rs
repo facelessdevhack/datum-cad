@@ -24,8 +24,7 @@ pub(crate) fn outline(gear: &Gear, mesh: &TriMesh, at: &Transform, room: &Room) 
     let own = at.inverse();
     let corner = |p: &[f64; 3]| -> Corner {
         let [x, y, z] = own.apply(*p);
-        let section = gear.section(z);
-        let (sin, cos) = section.turn.sin_cos();
+        let (sin, cos) = gear.turn_at(z).sin_cos();
         let [u, v] = [cos * x + sin * y, cos * y - sin * x];
         [u, v, z, x, y]
     };

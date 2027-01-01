@@ -4974,9 +4974,9 @@ larger pitch or a shorter range.
 ### E0523 — a `rack_along` tooth parameter is unusable
 
 A non-positive module or face width, a negative backing, a `backlash` outside `0 … π · module / 4`
-(half the tooth's thickness), a pressure angle outside `(0°,
-32.14°)` (steeper flanks of the ISO 53 rack meet before the root: `π/4 − 1.25·tan α` must stay
-positive), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
+(half the tooth's thickness), a non-positive pressure angle or one that closes the gap at the
+root (`π · module / 4 + backlash / 2 − 1.25 · module · tan α` must stay positive, giving a
+limit of 32.14° at zero backlash), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
 `spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a `backlash` of
 at most `π · module / 4`, a non-zero direction in the profile plane.
 

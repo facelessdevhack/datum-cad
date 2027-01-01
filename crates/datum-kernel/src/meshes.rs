@@ -63,15 +63,12 @@ fn checked_triangles(s: &Shape, deflection: f64, teeth: bool) -> Answer<Triangle
         if round > 0 {
             clean(&own, false)?;
         }
-        if teeth && round == 0 {
-            crate::meshed::tooth_edges(&own, asked, deflection)?;
+        let faces = if teeth && round == 0 {
+            collision_faces(&own, asked)?.0
         } else {
             mesh(&own, asked, deflection)?;
-        }
-        let faces = MeshedFace::all(&own)?;
-        if teeth && round == 0 {
-            gears::strips(&faces, false);
-        }
+            MeshedFace::all(&own)?
+        };
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
             .fold(0.0, f64::max);

@@ -402,17 +402,23 @@ impl Outline {
         Outline { kinds, of, ring }
     }
 
-    /// Whether a point on a crossed mate may be inside the side of
-    /// any tooth. A radial upper bound alone fills an undercut.
-    pub(crate) fn at_any_tooth(&self, angle: f64, radius: f64) -> bool {
-        self.kinds
-            .iter()
-            .any(|tooth| !tooth.folded || tooth.contains(angle, radius))
+    /// Material on the selected tooth, at an angle from its middle.
+    /// A radial upper bound alone fills an undercut.
+    pub(crate) fn at_tooth(&self, number: usize, angle: f64, radius: f64) -> bool {
+        self.kinds[self.of[number]].contains(angle, radius)
+    }
+
+    pub(crate) fn same_tooth(&self, a: usize, b: usize) -> bool {
+        self.of[a] == self.of[b]
+    }
+
+    pub(crate) fn uniform(&self) -> bool {
+        self.kinds.len() == 1
     }
 
     /// With every tooth as far out everywhere as any of them (in a ring: as far in).
     pub(crate) fn widest(&self) -> Outline {
-        if self.kinds.len() == 1 {
+        if self.uniform() {
             return self.clone();
         }
         let sides = self.kinds.iter().flat_map(|k| {

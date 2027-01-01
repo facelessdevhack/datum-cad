@@ -37,7 +37,21 @@ fn ordinate(p: Point, q: Point, x: f64) -> (f64, f64, f64, f64) {
     (a * p.1 + b * q.1, dy / dx, a, b)
 }
 
-pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64, side: f64) -> Cubic {
+/// A direct fit or a restart with shorter steps. The initial handle
+/// lengths are fractions of those given by the endpoint velocities.
+#[derive(Clone, Copy)]
+pub(super) enum Step {
+    Direct,
+    Damped(f64),
+}
+
+pub(super) fn cubic(
+    at: &impl Fn(f64) -> Sample,
+    start: f64,
+    end: f64,
+    side: f64,
+    step: Step,
+) -> Cubic {
     let left = at(start);
     let right = at(end);
     let d = delta(right.point, left.point);
@@ -63,13 +77,23 @@ pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64, side: f64
     } else {
         (1.0 / 3.0, 1.0 / 3.0)
     };
+    let rounds = match step {
+        Step::Direct => 12,
+        Step::Damped(initial) => {
+            l *= initial;
+            r *= initial;
+            20
+        }
+    };
     // Least squares in the direction across the chord. The slope accounts
     // for the change in Bézier parameter at fixed abscissa.
-    for _ in 0..12 {
+    for _ in 0..rounds {
         let (p, q) = controls(l, r);
         let (mut aa, mut ab, mut bb, mut ay, mut by) = (0.0, 0.0, 0.0, 0.0, 0.0);
+        let mut error = 0.0;
         for (x, y) in targets {
             let (got, slope, first, second) = ordinate(p, q, x);
+            error += (got - y).powi(2);
             let u = first * (a.1 - slope * a.0);
             let v = -second * (b.1 - slope * b.0);
             aa += u * u;
@@ -84,8 +108,33 @@ pub(super) fn cubic(at: &impl Fn(f64) -> Sample, start: f64, end: f64, side: f64
         }
         let dl = (ay * bb - by * ab) / det;
         let dr = (by * aa - ay * ab) / det;
-        l = (l + dl).clamp(0.001, 0.9);
-        r = (r + dr).clamp(0.001, 0.9);
+        // A full step can jump across a narrow minimum when a
+        // generator is nearly tangent to the section plane.
+        let adjust = |fraction: f64| {
+            [
+                (l + fraction * dl).clamp(0.001, 0.9),
+                (r + fraction * dr).clamp(0.001, 0.9),
+            ]
+        };
+        let [left, right] = match step {
+            Step::Direct => adjust(1.0),
+            Step::Damped(_) => {
+                let better = (0..10).find_map(|k| {
+                    let next = adjust(0.5_f64.powi(k));
+                    let (p, q) = controls(next[0], next[1]);
+                    let loss: f64 = targets
+                        .iter()
+                        .map(|&(x, y)| (ordinate(p, q, x).0 - y).powi(2))
+                        .sum();
+                    (loss < error).then_some(next)
+                });
+                let Some(next) = better else {
+                    break;
+                };
+                next
+            }
+        };
+        (l, r) = (left, right);
         if dl.abs() + dr.abs() < 1e-9 {
             break;
         }

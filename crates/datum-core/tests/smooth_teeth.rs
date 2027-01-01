@@ -404,8 +404,8 @@ fn ring_tips_clear_the_entire_rolled_fillet() {
 }
 
 #[test]
-fn helical_sections_have_the_full_tip_radius() {
-    // #707. A 100 tooth, module 2 gear has 100 + 2 mm tip radius.
+fn a_rigid_helical_section_turns_with_height() {
+    // The pitch cylinder of a 100 tooth, module 2 gear has radius 100 mm.
     let g = GearTeeth {
         module: 2.0,
         width: 60.0,
@@ -414,9 +414,8 @@ fn helical_sections_have_the_full_tip_radius() {
     };
     for i in 0..=100 {
         let z = 0.6 * f64::from(i);
-        let section = g.section(z);
-        assert!((section.scale * g.radii().addendum - 102.0).abs() < 1e-10);
-        assert!((section.turn - z * 20f64.to_radians().tan() / 100.0).abs() < 1e-12);
+        let turn: f64 = g.turn_at(z);
+        assert!((turn - z * 20f64.to_radians().tan() / 100.0).abs() < 1e-12);
     }
 }
 

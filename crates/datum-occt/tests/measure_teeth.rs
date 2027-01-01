@@ -67,19 +67,70 @@ fn planetary_pair_has_the_promised_play() {
 }
 
 #[test]
-fn the_screw_keeps_the_204_mm_tip_diameter() {
-    // #707. At each height the middle of the tooth is on the
-    // pitch helix. The probe radius is 0.01 mm, leaving 0.05 mm.
+fn rounded_teeth_allow_the_sum_of_both_thinnings() {
+    // At nominal centres, travel from contact to contact at radius
+    // 10 mm is 0.10 + 0.15 mm. The second gear starts half a pitch on.
     let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
+    let first = made(&mut b, "spur_gear(1mm, 20, 20deg, 4mm, 0.10mm)");
+    let second = made(&mut b, "spur_gear(1mm, 20, 20deg, 4mm, 0.15mm)");
+    let second = b
+        .rotate_z(second, 9_f64.to_radians())
+        .expect("gap facing tooth");
+    let second = b.translate(second, 20.0, 0.0, 0.0).expect("pitch centres");
+    let mut at = |turn| {
+        let placed = b.rotate_z(first, turn).expect("turn");
+        b.distance(placed, second).expect("gap")
+    };
+    let ends = [-1.0, 1.0].map(|sign| {
+        let (mut lo, mut hi) = (0.0, 0.025);
+        assert!(at(sign * hi) < 1e-6, "teeth never meet");
+        for _ in 0..15 {
+            let mid = (lo + hi) * 0.5;
+            if at(sign * mid) > 1e-6 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        sign * hi
+    });
+    let reversal = ends[1] - ends[0];
+    eprintln!(
+        "reversal {} mm, {} degrees",
+        10.0 * reversal,
+        reversal.to_degrees()
+    );
+    // Two fitted flanks per contact, each within 0.0005 mm.
+    assert!((10.0 * reversal - 0.25).abs() < 0.0025, "{ends:?}");
+    assert!((reversal.to_degrees() - 1.43).abs() < 0.015, "{ends:?}");
+}
+
+#[test]
+fn the_screw_keeps_the_204_mm_tip_diameter() {
+    // #707. A pair of diametrically opposed probes rotates with
+    // the pitch helix. Their inner edges are 204.10 mm apart.
+    let mut b = OcctBackend::new();
+    b.set_geom_cache_dir(None);
     let body = made(&mut b, "helical_gear(2mm, 100, 20deg, 60mm, 20deg)");
     let probe = b.cylinder(0.02, 0.02).expect("probe");
-    for z in [0.01, 15.0, 30.0, 45.0, 59.99] {
+    for z in [30.0, 0.01, 15.0, 45.0, 59.99] {
         let angle = z * 20f64.to_radians().tan() / 100.0;
-        let point = b
-            .translate(probe, 102.06 * angle.cos(), 102.06 * angle.sin(), z - 0.01)
-            .expect("pose");
-        let gap = b.distance(body, point).expect("distance");
-        assert!((gap - 0.05).abs() < 1e-4, "{z}: {gap}");
+        let gaps = [102.06, -102.06].map(|r| {
+            let point = b
+                .translate(probe, r * angle.cos(), r * angle.sin(), z - 0.01)
+                .expect("pose");
+            b.distance(body, point).expect("distance")
+        });
+        let diameter = 204.10 - gaps[0] - gaps[1];
+        assert!(
+            (diameter - 204.0).abs() < 2e-4,
+            "z={z}, diameter={diameter}"
+        );
+        assert!(
+            gaps.iter().all(|d| (d - 0.05).abs() < 1e-4),
+            "{z}: {gaps:?}"
+        );
     }
 }
 
@@ -118,6 +169,26 @@ fn the_differential_has_compact_bevel_strips() {
     );
     let m = b.collision_mesh(gear).expect("closed bevel mesh");
     let count = m.mesh.triangle_count();
-    assert!(count <= 4 * (18 * (2 * 14 + 2 * 4) + 80), "{count}");
+    let budget = 4 * (18 * (2 * 14 + 2 * 4) + 80);
+    assert!(count <= budget, "{count}");
+    let read = b.gear_mesh(gear, 0.005).expect("finished tooth mesh");
+    assert!(
+        read.tris.len() <= budget,
+        "{} triangles to read",
+        read.tris.len()
+    );
     assert!(m.mesh.deviation <= 0.005, "{}", m.mesh.deviation);
+}
+
+#[test]
+fn the_twelve_fourteen_pair_and_the_sharp_rack_are_solids() {
+    let mut b = OcctBackend::new();
+    for form in [
+        "bevel_gear(1mm, 12, 20deg, 3mm, 40.6013deg, 0.05mm)",
+        "bevel_gear(1mm, 14, 20deg, 3mm, 49.3987deg, 0.05mm)",
+        "rack_along(point_path([(i * 10mm, 0mm, 0mm) for i in 0..5], (0, 0, 1)), 1mm, 33deg, 4mm, (8mm, 6mm), (-1, 0), 5mm, 35mm, 2mm, 0.1mm)"
+    ]{
+        let solid=made(&mut b,form);
+        assert!(b.valid_single_solid(solid).expect("solid check"),"{form}");
+    }
 }

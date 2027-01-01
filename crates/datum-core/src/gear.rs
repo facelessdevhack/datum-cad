@@ -276,12 +276,9 @@ impl GearTeeth {
         (0.1 * self.width).max(1.0)
     }
 
-    /// A section at height `z` (mm), relative to the lower face.
-    pub fn section(&self, z: f64) -> Section {
-        Section {
-            scale: 1.0,
-            turn: self.turn_per_mm() * z,
-        }
+    /// Turn (rad) of the section at height `z` (mm) from the lower face.
+    pub fn turn_at(&self, z: f64) -> f64 {
+        self.turn_per_mm() * z
     }
 
     /// The interval of radii on which involute remains after generating the roots.
@@ -325,13 +322,6 @@ pub fn helix_misfit(first: f64, second: f64, in_a_ring: bool) -> Option<String> 
             wanted.to_degrees()
         )
     })
-}
-
-/// Rigid section placement about the gear axis.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Section {
-    pub scale: f64,
-    pub turn: f64,
 }
 
 /// A gear of any kind.

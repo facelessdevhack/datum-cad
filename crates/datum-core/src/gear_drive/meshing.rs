@@ -18,7 +18,16 @@ use crate::mechanism::UntracedTurn;
 use std::collections::BTreeMap;
 
 /// How far (mm) the triangles of a finished part may lie from it. Use finer edges at an internal flank, where chords cut into the opening.
-const DEFLECTION_MM: f64 = 5e-3;
+pub(crate) const DEFLECTION_MM: f64 = 5e-3;
+
+pub(super) fn deflection(gear: &super::Gear) -> f64 {
+    if gear.ring && gear.helix_angle == 0.0 {
+        0.0015
+    } else {
+        DEFLECTION_MM
+    }
+}
+
 /// How far (mm) gears slide past each other at most from one look at their teeth to the next, and how often it is looked.
 const SLIDE_MM: f64 = 0.1;
 const LOOKS: f64 = 100.0;
@@ -383,8 +392,7 @@ pub(super) fn surface(
     }
     let mesh = match gear {
         Some(g) if g.worm.is_none() && g.helix_angle == 0.0 => {
-            let deflection = if g.ring { 0.0015 } else { DEFLECTION_MM };
-            backend.gear_mesh(handle, deflection)
+            backend.gear_mesh(handle, deflection(g))
         }
         _ => backend.triangulate(handle, DEFLECTION_MM),
     };

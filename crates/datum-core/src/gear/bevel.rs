@@ -274,6 +274,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn the_twelve_fourteen_pair_has_two_fitted_flanks() {
+        // The pitch cone angles add up to 90° and their sines are 12:14.
+        for (z, mate) in [(12, 14), (14, 12)] {
+            let cone = f64::from(z).atan2(f64::from(mate)).to_degrees();
+            let g = gear(z, [20.0, cone], 3.0, 0.05);
+            g.check().expect("valid right-angle pair");
+            g.drawing().unwrap_or_else(|e| panic!("{g:?}: {e}"));
+        }
+    }
+
+    #[test]
+    fn steep_cones_can_need_an_off_centre_split() {
+        let shaft = 134_f64.to_radians();
+        let angle = shaft.sin().atan2(8.0 / 9.0 + shaft.cos());
+        let g = gear(9, [20.0, angle.to_degrees()], 3.0, 0.05);
+        g.check().expect("valid gear");
+        g.drawing().expect("fitted flank");
+    }
+
     type V = [f64; 3];
     fn cross(a: V, b: V) -> V {
         [

@@ -32,6 +32,11 @@ fn circle(radius: f64, angle: f64) -> Sample {
     }
 }
 
+/// Half the gap between rack teeth at the pitch line (mm).
+pub(crate) fn rack_half_gap(m: f64, backlash: f64) -> f64 {
+    FRAC_PI_4 * m + 0.5 * backlash
+}
+
 /// Centre (along the rack, depth below pitch) and radius of the cutting corner.
 #[derive(Clone, Copy)]
 struct Corner {
@@ -58,7 +63,9 @@ impl Corner {
     fn new(m: f64, a: f64, backlash: f64) -> Result<Self, &'static str> {
         dimensions(m, a, backlash)?;
         let (s, c) = a.sin_cos();
-        let land = FRAC_PI_4 - 1.25 * a.tan();
+        // Backlash translates a cutting flank without changing its
+        // radius. The finished land gains half the backlash per side.
+        let land = rack_half_gap(1.0, 0.0) - 1.25 * a.tan();
         let radius = if (a - 20f64.to_radians()).abs() < 1e-14 {
             0.38 * m
         } else {
@@ -212,18 +219,33 @@ fn fitted(
     tolerance: f64,
     side: f64,
 ) -> Result<Vec<fit::Cubic>, &'static str> {
-    let whole = fit::cubic(&at, 0.0, 1.0, side);
+    let whole = fit::cubic(&at, 0.0, 1.0, side, fit::Step::Direct);
     if whole.error < tolerance {
         return Ok(vec![whole]);
     }
-    for split in [0.5, 0.375, 0.25, 0.625, 0.75, 0.1875, 0.3125] {
-        let a = fit::cubic(&at, 0.0, split, side);
-        let b = fit::cubic(&at, split, 1.0, side);
-        if a.error.max(b.error) < tolerance {
-            return Ok(vec![a, b]);
+    // Shorten the worse-fitting piece. If the two tangent handles
+    // settle in a local minimum, restart with half their length.
+    for (step, attempts) in [
+        (fit::Step::Direct, 1),
+        (fit::Step::Damped(1.0), 8),
+        (fit::Step::Damped(0.5), 8),
+    ] {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        for _ in 0..attempts {
+            let split = (lo + hi) * 0.5;
+            let a = fit::cubic(&at, 0.0, split, side, step);
+            let b = fit::cubic(&at, split, 1.0, side, step);
+            if a.error.max(b.error) < tolerance {
+                return Ok(vec![a, b]);
+            }
+            if a.error > b.error {
+                hi = split;
+            } else {
+                lo = split;
+            }
         }
     }
-    Err("two cubics cannot follow this curve within the flank tolerance")
+    Err("could not fit the tooth flank within tolerance with two cubic curves")
 }
 
 /// Normal distance from an involute to one rotated by δ is base · δ.
@@ -404,7 +426,8 @@ pub fn section(g: GearTeeth) -> Result<Area, &'static str> {
 /// on rays from the apex through the same points of this section.
 pub(super) fn bevel_section(g: super::bevel::BevelGear, height: f64) -> Result<Area, &'static str> {
     let c = g.cones();
-    let curves = fitted(|u| g.at(u), 0.0004 * g.module / height, 0.0)?;
+    let curves = fitted(|u| g.at(u), 0.0004 * g.module / height, 0.0)
+        .map_err(|_| "could not fit the bevel gear flank within tolerance with two cubic curves")?;
     let mut flank = Vec::new();
     if c.dedendum < c.base {
         flank.push(LoopVertex {
@@ -438,15 +461,22 @@ pub fn rack_section(m: f64, angle: f64, backlash: f64, backing: f64) -> Result<A
     let mut add = |at, edge| vertices.push(LoopVertex { at, edge });
     add((-half, root - backing), Edge::Line);
     add((half, root - backing), Edge::Line);
+    if corner.along > half + 1e-10 * m {
+        return Err("the flanks meet before the rack root");
+    }
     let flat = corner.has_land(m);
     if flat {
         add((half, root), Edge::Line);
     }
-    add((corner.along, root), Edge::Arc { through: (u, v) });
+    if corner.radius > 0.0 {
+        add((corner.along, root), Edge::Arc { through: (u, v) });
+    }
     add((x, y), Edge::Line);
     add((tip, m), Edge::Line);
     add((-tip, m), Edge::Line);
-    add((-x, y), Edge::Arc { through: (-u, v) });
+    if corner.radius > 0.0 {
+        add((-x, y), Edge::Arc { through: (-u, v) });
+    }
     add((-corner.along, root), Edge::Line);
     if flat {
         add((-half, root), Edge::Line);
@@ -469,6 +499,17 @@ pub(crate) fn rack_gap(
     let c = Corner::new(m, angle, backlash)?;
     let half = FRAC_PI_2 * m;
     let land = half - c.along;
+    if c.radius == 0.0 {
+        if land <= 0.0 {
+            return Err("the flanks meet before the rack root");
+        }
+        return Ok([left, right, top, before]
+            .map(|at| OutlinePoint {
+                at,
+                arc_through: None,
+            })
+            .into());
+    }
     let point = |side: f64, beta: f64| {
         let (x, y) = c.rack(beta);
         (side * (half - x), y)
@@ -517,5 +558,36 @@ pub(crate) fn with_rim(profile: Area, diameter: f64) -> Area {
             vertices: vertices.into(),
         },
         holes: vec![profile.outer.mapped(mirror)],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_sharp_rack_with_backlash_keeps_its_land() {
+        let a = 33_f64.to_radians();
+        // Width at the bottom of the gap = pitch/2 + backlash - 2*depth*tan(a).
+        let width = FRAC_PI_2 + 0.10 - 2.5 * a.tan();
+        assert!((width - 0.0473).abs() < 0.0001);
+        let lo = width / 2.0;
+        let hi = FRAC_PI_4 + 0.05 + 1.1 * a.tan();
+        let ends = [(-lo, -1.25), (lo, -1.25), (hi, 1.1), (-hi, 1.1)];
+        let gap = rack_gap(1.0, a, 0.10, ends).expect("gap");
+        assert_eq!(gap.len(), 4);
+        assert!(gap.iter().all(|p| p.arc_through.is_none()));
+        let section = rack_section(1.0, a, 0.10, 1.0).expect("sharp rack");
+        assert!(section
+            .outer
+            .edges()
+            .all(|(p, e, q)| p != q && matches!(e, Edge::Line)));
+    }
+
+    #[test]
+    fn a_failed_fit_names_the_flank_fit() {
+        let err = fitted(|t| circle(1.0, t), 0.0, 0.0)
+            .err()
+            .expect("zero tolerance");
+        assert!(err.contains("fit") && err.contains("flank"), "{err}");
     }
 }

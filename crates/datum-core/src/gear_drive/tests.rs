@@ -85,6 +85,7 @@ fn the_play_and_the_phase_are_those_of_the_drawn_teeth() {
         (None, [17, 24], 0.20, 0.23, [0.0; 2]),
         (None, [40, 25], 0.05, -0.31, [0.0; 2]),
         (None, [20, 30], 0.0, 0.11, [0.1, 0.06]),
+        (None, [20, 20], 0.0, 0.0, [0.10, 0.15]),
         (None, [17, 24], 0.15, 0.23, [0.0, 0.2]),
         // (Closer than the pitch circles, which only thinner teeth can be.)
         (None, [40, 25], -0.1, -0.31, [0.15, 0.1]),
@@ -134,7 +135,6 @@ fn the_play_and_the_phase_are_those_of_the_drawn_teeth() {
             };
             let working = distance * other / rolling;
             let measured = (free[0] + free[1]) * working;
-            // (The flanks are drawn as 14 chords.)
             let error = (measured - read.play).abs();
             assert!(
                 error < 0.004,
@@ -390,7 +390,7 @@ fn at_pitch(of: &GearDrive) -> Hold {
 }
 
 #[test]
-fn rounded_roots_preserve_play_at_pitch() {
+fn rounded_roots_clear_at_pitch() {
     for of in [
         pair(1.0, 20.0, [10, 20]),
         pair(1.0, 20.0, [20, 10]),

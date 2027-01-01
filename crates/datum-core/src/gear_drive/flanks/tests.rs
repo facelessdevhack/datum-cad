@@ -293,7 +293,8 @@ fn a_thread_is_there_as_far_as_its_triangles_go() {
 
 // Value: protects=a flat that is cut across a thread is not its flank, though its corners lie on it; fails_when=only the corners are asked;
 // why_new=found by a second reader; seam=threads. The corners (radius, height in mm) are those of the flat, which lies 0.12 mm inside of the
-// thread in the middle; the small triangle lies some 0.0005 mm beside the flank.
+// thread in the middle. At the midpoint of the first and last vertices, substitution in the helical involute
+// gives 0.00729 mm off with the end at 1.40 mm, 0.00216 mm with it at 1.36 mm.
 #[test]
 fn a_flat_on_a_thread_is_not_its_flank() {
     let worm = Worm {
@@ -327,7 +328,87 @@ fn a_flat_on_a_thread_is_not_its_flank() {
             flanks.kinds.iter().any(|k| !k.is_empty())
         })
     };
-    let small = [[5.56, 1.32], [5.62, 1.35], [5.58, 1.40]];
-    assert!(read(small).contains(&true), "the flank itself is read");
+    let small = |end| [[5.56, 1.32], [5.62, 1.35], [5.58, end]];
+    assert!(
+        read(small(1.36)).contains(&true),
+        "the flank itself is read"
+    );
+    assert_eq!(read(small(1.40)), [false; 2]);
     assert_eq!(read([[5.56, 1.32], [6.10, 1.76], [5.75, 2.13]]), [false; 2]);
+}
+
+#[test]
+fn a_flat_joining_two_bevel_generators_is_not_an_involute() {
+    // Miter gear, pitch radius 10, cone distance 10 sqrt(2). Roll a
+    // great circle off the base cone and intersect each generator with
+    // the two end planes, x + z = sqrt(2) times the cone distance.
+    let pitch = PI / 4.0;
+    let base = (pitch.sin() * 20f64.to_radians().cos()).asin();
+    let distance = 10.0 / pitch.sin();
+    let tip = pitch + (1.0 / distance).atan();
+    let phi = |t: f64| {
+        (t.cos() / base.cos()).min(1.0).acos() / base.sin() - (base.tan() / t.tan()).min(1.0).acos()
+    };
+    let gear = Gear::new(
+        ShapeId(0),
+        ShapeId(0),
+        AnyGear::Bevel(crate::gear::bevel::BevelGear {
+            module: 1.0,
+            teeth: 20,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            cone_angle: pitch,
+            backlash: 0.0,
+        }),
+    );
+    let read = |part: f64| {
+        let ray = |t: f64, z: f64| {
+            let angle = PI / 40.0 + phi(pitch) - phi(t);
+            let unit = [t.sin() * angle.cos(), t.sin() * angle.sin(), t.cos()];
+            unit.map(|v| v * (distance - z) / (unit[0] * pitch.sin() + unit[2] * pitch.cos()))
+        };
+        let to = base + part * (tip - base);
+        let mesh = TriMesh {
+            positions: vec![ray(base, 0.0), ray(to, 0.0), ray(to, 4.0), ray(base, 4.0)],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let got = Flanks::of(&gear, &mesh, &Transform::IDENTITY);
+        !got.kinds[got.of[0][0]].is_empty()
+    };
+    // Substituting each chord midpoint in the spherical involute:
+    // about 0.0031, 0.050 and 0.102 mm off along the normal.
+    assert_eq!([read(0.10), read(0.63), read(1.0)], [true, false, false]);
+}
+
+#[test]
+fn involute_chords_are_limited_by_the_finished_mesh_deviation() {
+    // At 20 and 26 degrees on a radius-10 pitch involute the
+    // midpoint of the chord is 0.00762 mm inside along the base
+    // tangent. At 20 and 24 degrees it is only 0.00313 mm inside.
+    let pressure = 20_f64.to_radians();
+    let inv = |a: f64| a.tan() - a;
+    for helix in [0.0, 20_f64.to_radians(), -20_f64.to_radians()] {
+        let mut of = gear(20, 0.0);
+        of.form.helix_angle = helix;
+        let on = |angle: f64, z: f64| {
+            let r = 10.0 * pressure.cos() / angle.cos();
+            let t = PI / 40.0 + inv(pressure) - inv(angle) + z * helix.tan() / 10.0;
+            [r * t.cos(), r * t.sin(), z]
+        };
+        let read = |end: f64| {
+            let a = end.to_radians();
+            let mesh = TriMesh {
+                positions: vec![
+                    on(pressure, 0.0),
+                    on(a, 0.0),
+                    on(a, 0.04),
+                    on(pressure, 0.04),
+                ],
+                tris: vec![[0, 2, 1], [0, 3, 2]],
+            };
+            let got = Flanks::of(&of, &mesh, &Transform::IDENTITY);
+            !got.kinds[got.of[0][0]].is_empty()
+        };
+        assert_eq!([read(24.0), read(26.0)], [true, false], "{helix}");
+    }
 }

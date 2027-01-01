@@ -70,14 +70,6 @@ pub(crate) fn mesh_adjusted(
     meshed(s, given, deflection, adjust)
 }
 
-/// Edge partitions for straight tooth strips. The completed faces are
-/// checked by the same deflection and closure tests as every other mesh.
-pub(crate) fn tooth_edges(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
-    let mut params = asked(deflection);
-    params.control_surface_deflection = false;
-    meshed(s, params, told, |_| {})
-}
-
 fn meshed(
     s: &Shape,
     parameters: Parameters,
