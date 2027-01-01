@@ -44,7 +44,7 @@ fn differential() -> Part {
     // Floor with the sleeve, an upright at the back and the removable top bearing.
     let floor = cut(fuse(post(54mm, -24mm, -18.4mm), post(14mm, -19mm, -11.4mm)),
                     post(6.6mm, -25mm, -11mm));
-    let upright = move(box(9mm, 5mm, 29.8mm), -4.5mm, -24mm, -18.4mm);
+    let upright = move(box(9mm, 4.5mm, 29.8mm), -4.5mm, -24mm, -18.4mm);
     let bridge = cut(fuse(post(15mm, 11.4mm, 16.4mm), move(box(9mm, 24mm, 5mm), -4.5mm, -24mm, 11.4mm)),
                      post(6.6mm, 11mm, 17mm));
 

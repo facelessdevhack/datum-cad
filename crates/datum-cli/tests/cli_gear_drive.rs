@@ -32,7 +32,13 @@ fn assembly(name: &str, source: &str) -> (Option<i32>, String) {
 }
 
 fn assembly_with(options: &[&str], name: &str, source: &str) -> (Option<i32>, String) {
-    let dir = std::env::temp_dir().join(format!("datum_cli_gear_{name}_{}", std::process::id()));
+    // (Tests side by side in one process may pick the same name.)
+    static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let call = CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!(
+        "datum_cli_gear_{name}_{}_{call}",
+        std::process::id()
+    ));
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let file = dir.join("gearbox.datum");
     std::fs::write(&file, source).expect("write source");
