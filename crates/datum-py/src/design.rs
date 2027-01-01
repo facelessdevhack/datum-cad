@@ -15,7 +15,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use datum_core::assembly::{self, member_display_names};
+use datum_core::assembly;
 use datum_core::assembly_export;
 use datum_core::ast::Program;
 use datum_core::calibration::discover;
@@ -50,6 +50,9 @@ use datum_core::writes::{self, MadeFrom, NotWritten};
 use datum_gate::export::admit;
 use datum_gate::gate::{names_gate, Checks};
 use datum_gate::joints::{gate_verdict, insertion_verdict};
+use datum_gate::records::{
+    AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, RetentionClaim,
+};
 use datum_gate::report::hear;
 use datum_gate::{laser, Undecided};
 use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
@@ -63,11 +66,11 @@ use pyo3::prelude::*;
 
 use crate::builder::{pop_builder, push_builder};
 use crate::checks::{
-    check_accessibility_on, check_collisions_on, check_collisions_override, check_insertion_on,
-    check_motion_on, check_retention_on, check_sweep_on, extract_body_name_list, extract_move_map,
+    check_collisions_override, check_sweep_on, extract_body_name_list, extract_move_map,
     gear_findings, run_accessibility, run_collisions, run_insertion, run_motion, run_retention,
-    CheckError, PyAccessibilityCheckReport, PyCollisionCheckReport, PyInsertionCheckReport,
-    PyMotionCheckReport, PyRetentionCheckReport, PySweepCheckReport,
+    AssemblyMachine, AssemblyRecords, CheckError, PyAccessibilityCheckReport,
+    PyCollisionCheckReport, PyInsertionCheckReport, PyMotionCheckReport, PyRetentionCheckReport,
+    PySweepCheckReport,
 };
 use crate::quantity::PyQuantity;
 use crate::session::{
@@ -358,6 +361,7 @@ impl PyVerifyReport {
 #[pyclass(name = "AssemblyReport", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyAssemblyReport {
+    records: Option<Arc<AssemblyRecords>>,
     /// `False` also where something could not be measured.
     #[pyo3(get)]
     pub passed: bool,
@@ -437,6 +441,45 @@ pub struct PyAssemblyReport {
 
 #[pymethods]
 impl PyAssemblyReport {
+    #[getter]
+    fn joints(&self) -> Vec<AssemblyJoint> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.joints.clone())
+    }
+
+    #[getter]
+    fn bodies(&self) -> Vec<AssemblyBody> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.bodies.clone())
+    }
+
+    #[getter]
+    fn motions(&self) -> Vec<AssemblyMotion> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.motions.clone())
+    }
+
+    #[getter]
+    fn held(&self) -> Vec<RetentionClaim> {
+        self.records
+            .as_ref()
+            .map_or_else(Vec::new, |r| r.held.clone())
+    }
+
+    /// Take each drive through n evenly spaced positions, including both ends.
+    fn poses(&self, py: Python<'_>, n: i64) -> PyResult<Vec<AssemblyPose>> {
+        if !(2..=1000).contains(&n) {
+            return Err(PyValueError::new_err("poses requires 2 to 1000 positions"));
+        }
+        let records = self.records.as_ref().ok_or_else(|| {
+            PyValueError::new_err("no poses available because the assembly check was skipped")
+        })?;
+        Ok(py.detach(|| records.poses(n as usize)))
+    }
+
     fn __bool__(&self) -> bool {
         self.passed
     }
@@ -924,6 +967,10 @@ impl PyDesign {
             .collect()
     }
 
+    fn assembly_machine(&self) -> AssemblyMachine<'_> {
+        AssemblyMachine::new(&self.shared, &self.emitted_deliverables())
+    }
+
     pub fn is_assembly(&self) -> bool {
         self.shared.is_assembly()
     }
@@ -1179,9 +1226,13 @@ impl PyDesign {
     fn check_assembly_with_backend(&self, backend: &mut OcctBackend) -> (PyAssemblyReport, Said) {
         let (checked, deferred_obligations) = self.check_diagnostics();
         let check = self.check_report(&checked, deferred_obligations);
-        let scoped = self.shared.design.scoped_to(self.shared.root);
-        let graph = assembly::build_graph_for(&scoped, self.shared.root);
-        let names = member_display_names(&scoped, &graph);
+        let AssemblyMachine {
+            scoped,
+            root,
+            graph,
+            names,
+            ..
+        } = self.assembly_machine();
         let nm = |idx: usize| -> String {
             names
                 .get(idx)
@@ -1225,6 +1276,7 @@ impl PyDesign {
                 insertion_report: None,
                 accessibility_report: None,
                 motion_report: None,
+                records: None,
             };
             let said = Said {
                 diagnostics: checked,
@@ -1572,9 +1624,9 @@ impl PyDesign {
 
         // 6. Discharge all obligations (just like `datum assembly`).
         let oblig_report = discharge::discharge_with(
-            &self.shared.design,
+            &scoped,
             backend,
-            &discharge::DischargeOptions::on_emitted(vec![self.shared.root]),
+            &discharge::DischargeOptions::on_emitted(vec![root]),
         );
         all_diags.extend(oblig_report.warnings.clone());
         let mut obligations = Vec::with_capacity(oblig_report.results.len());
@@ -1669,6 +1721,9 @@ impl PyDesign {
             insertion_report: Some(insertion_report),
             accessibility_report: Some(accessibility_report),
             motion_report: Some(motion_report),
+            records: Some(Arc::new(AssemblyRecords::new(
+                scoped, root, &graph, &solved, &motion, &ret,
+            ))),
         };
         (report, said)
     }
@@ -2657,6 +2712,7 @@ impl PyDesign {
                     insertion_report: None,
                     accessibility_report: None,
                     motion_report: None,
+                    records: None,
                 })
         }))
     }
@@ -2694,8 +2750,8 @@ impl PyDesign {
         if move_map.is_empty() && exclude_names.is_empty() && include_hardware {
             return py
                 .detach(|| {
-                    self.with_design_backend(|shared, backend| {
-                        check_collisions_on(shared, backend, exhaustive)
+                    self.with_design_backend(|_, backend| {
+                        self.assembly_machine().collisions(backend, exhaustive)
                     })
                 })
                 .map_err(PyErr::from);
@@ -2772,15 +2828,19 @@ impl PyDesign {
     /// Run connectivity, no-loose-parts (including multi-body groups), nest/joint retention,
     /// and `rest` contact proofs reusing this design's cached kernel session.
     pub fn check_retention(&self, py: Python<'_>) -> PyResult<PyRetentionCheckReport> {
-        py.detach(|| self.with_design_backend(check_retention_on))
-            .map_err(PyErr::from)
+        py.detach(|| {
+            self.with_design_backend(|_, backend| self.assembly_machine().retention(backend))
+        })
+        .map_err(PyErr::from)
     }
 
     /// Solve a collision-free mounting / disassembly order reusing this design's cached
     /// kernel session.
     pub fn check_insertion(&self, py: Python<'_>) -> PyResult<PyInsertionCheckReport> {
-        py.detach(|| self.with_design_backend(check_insertion_on))
-            .map_err(PyErr::from)
+        py.detach(|| {
+            self.with_design_backend(|_, backend| self.assembly_machine().insertion(backend))
+        })
+        .map_err(PyErr::from)
     }
 
     /// Check tool accessibility for every bolted fastener reusing this design's cached kernel
@@ -2793,8 +2853,8 @@ impl PyDesign {
         in_order: bool,
     ) -> PyResult<PyAccessibilityCheckReport> {
         py.detach(|| {
-            self.with_design_backend(|shared, backend| {
-                check_accessibility_on(shared, backend, in_order)
+            self.with_design_backend(|_, backend| {
+                self.assembly_machine().accessibility(backend, in_order)
             })
         })
         .map_err(PyErr::from)
@@ -2805,7 +2865,7 @@ impl PyDesign {
     #[pyo3(signature = (steps=0))]
     pub fn check_motion(&self, py: Python<'_>, steps: usize) -> PyResult<PyMotionCheckReport> {
         py.detach(|| {
-            self.with_design_backend(|shared, backend| check_motion_on(shared, backend, steps))
+            self.with_design_backend(|_, backend| self.assembly_machine().motion(backend, steps))
         })
         .map_err(PyErr::from)
     }
@@ -3365,7 +3425,7 @@ pub fn finish_design(root: &PySolid, re_eval: Option<Py<PyAny>>) -> PyResult<PyD
     let name = bldr.tracker.function.clone();
     let (design, root_id, source_map, compile_diagnostics) = bldr.finish(root.id);
     let sources = source_map.files.iter();
-    let made_from = MadeFrom::files(sources.map(|file| PathBuf::from(&file.path)));
+    let made_from = MadeFrom::files(sources.filter_map(|file| file.disk_path().map(PathBuf::from)));
     Ok(PyDesign::new_internal(
         DesignShared {
             name,

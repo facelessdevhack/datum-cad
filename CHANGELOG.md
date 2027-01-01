@@ -35,6 +35,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
 - A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
 
+## [0.56.0.0] - 2027-01-01
+
+### Added
+
+- `Face` can be written as the type of a parameter, a result, a struct field and a list element, so you can pass located interfaces to your own functions.
+- `import "std/links";` gives `links::hinge_pin`. The module is part of the program; a `std/links` of your own project comes first.
+- `datum help std/links` prints the helpers. `datum help` also answers for mechanisms that have no builtin, such as cam, belt, leadscrew or scissor lift.
+- The Python `AssemblyReport` has `joints`, `bodies`, `motions`, `held` and `poses(n)`, with the same records as `datum assembly --json`.
+
+### Fixed
+
+- A file in an imported folder that points outside the project is refused with `E0389` before it is read.
+- In Python, the assembly checks and `datum assembly` check the same single parts of a moved group.
+
 ## [0.55.0.0] - 2027-01-01
 
 ### Added

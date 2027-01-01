@@ -35,6 +35,34 @@ fn design(source: &str) -> tempfile::TempDir {
     dir
 }
 
+#[test]
+fn std_links_in_all_build_commands_and_errors() {
+    let pin = include_str!("fixtures/links/pin.datum");
+    let dir = design(pin);
+    for args in [
+        &["check", "d.datum"][..],
+        &["build", "d.datum", "-o", "pin.step"],
+        &["assembly", "d.datum", "--json"],
+        &["export", "d.datum", "-o", "parts"],
+    ] {
+        let run = datum(dir.path(), args, None);
+        assert_eq!(run.exit, 0, "{args:?} {} {}", run.stdout, run.stderr);
+        if args[0] == "assembly" {
+            let all = records(&run);
+            let joint = of_kind(&all, "joint")[0];
+            assert_eq!(joint["form"], "pivot");
+            assert_eq!(joint["range"], serde_json::json!([-30.0, 30.0]));
+        }
+    }
+    assert!(dir.path().join("pin.step").is_file());
+    assert!(dir.path().join("parts/hub.stl").is_file());
+    let bad = design(&pin.replace("-30deg, 30deg", "30deg, -30deg"));
+    let run = datum(bad.path(), &["check", "d.datum"], None);
+    assert_eq!(run.exit, 1);
+    assert!(run.stderr.contains("[E0773]"), "{}", run.stderr);
+    assert!(run.stderr.contains("std/links.datum:3:"), "{}", run.stderr);
+}
+
 fn records(run: &Run) -> Vec<Value> {
     (run.stdout.lines())
         .map(|l| serde_json::from_str(l).unwrap_or_else(|e| panic!("{e}: {l}")))

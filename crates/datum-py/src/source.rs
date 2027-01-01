@@ -162,6 +162,7 @@ impl SourceRegistry {
             }
         }
         self.files.push(SourceFile {
+            bundled: false,
             path: path.to_string(),
             start: base_offset,
             len,

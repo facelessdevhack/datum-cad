@@ -1277,6 +1277,7 @@ dependencies = [
  "datum-occt",
  "is-ai-agent",
  "libc",
+ "pyo3",
  "rayon",
  "serde",
  "serde_json",

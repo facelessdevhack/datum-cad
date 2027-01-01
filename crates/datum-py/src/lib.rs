@@ -42,6 +42,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<design::PyMeasurements>()?;
     m.add_class::<design::PyVerifyReport>()?;
     m.add_class::<design::PyAssemblyReport>()?;
+    datum_gate::records::register(m)?;
     m.add_class::<design::PyParamInfo>()?;
     m.add_class::<design::PySlotBinding>()?;
     m.add_class::<design::PyGuardInfo>()?;

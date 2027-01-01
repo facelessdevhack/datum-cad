@@ -1,0 +1,15 @@
+import "std/links";
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let mark = cylinder(4mm, 6mm, datum_z());
+    let base = fuse(move(box(16mm, 16mm, 2mm), -8mm, -8mm, -2mm), mark);
+    let bore = cylinder(4.6mm, 6mm, datum_z());
+    let hub = cut(move(box(12mm, 8mm, 5mm), -4mm, -4mm, 0.5mm), bore);
+    let cap = move(cylinder(9mm, 2mm, datum_z()), 0mm, 0mm, 6mm);
+    let a = provide(base.pin, Fit { d: 4mm }, mark);
+    let b = provide(hub.bore, Fit { d: 4.6mm }, bore);
+    links::hinge_pin(a, b, -30deg, 30deg);
+    glue(provide(base.top, Fit { d: 4mm }, cap), provide(cap.seat, Fit { d: 4mm }, cap));
+    emit assembly(base, hub, cap);
+}

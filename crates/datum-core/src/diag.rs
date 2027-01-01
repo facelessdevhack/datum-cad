@@ -138,13 +138,20 @@ impl Diagnostic {
 /// be mapped back to the file (and line) it actually came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceFile {
-    /// The path shown in a diagnostic header — the path the loader read the file by
-    /// (the entry path as given, an imported file joined onto its importer's dir).
+    /// The header shown in diagnostics. Use [`Self::disk_path`] for file access.
     pub path: String,
+    /// Compiled into the program. The header has no filesystem location.
+    pub bundled: bool,
     /// Byte offset of the file's first byte in the combined source.
     pub start: usize,
     /// Byte length of the file's own text (the loader's newline guard excluded).
     pub len: usize,
+}
+
+impl SourceFile {
+    pub fn disk_path(&self) -> Option<&std::path::Path> {
+        (!self.bundled).then(|| std::path::Path::new(&self.path))
+    }
 }
 
 /// The text diagnostic spans index into, plus the FILE TABLE that maps a combined
@@ -524,11 +531,13 @@ mod tests {
             text,
             vec![
                 SourceFile {
+                    bundled: false,
                     path: "entry.datum".into(),
                     start: 0,
                     len: entry.len(),
                 },
                 SourceFile {
+                    bundled: false,
                     path: "lib.datum".into(),
                     start: entry.len() + 1,
                     len: lib.len(),

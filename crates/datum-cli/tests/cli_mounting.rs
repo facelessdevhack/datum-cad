@@ -20,6 +20,7 @@ mod external_step;
 struct Built {
     /// Its own project file, so one further up is not looked for.
     folder: tempfile::TempDir,
+    cwd: PathBuf,
     scene: Scene,
 }
 
@@ -41,11 +42,16 @@ impl Built {
 
     /// `files`: puts what the source imports into the folder.
     fn beside(files: impl FnOnce(&Path), source: &str, more: &[&str]) -> Self {
+        Self::from_dir(Path::new("."), files, source, more)
+    }
+
+    fn from_dir(cwd: &Path, files: impl FnOnce(&Path), source: &str, more: &[&str]) -> Self {
         let folder = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         std::fs::write(folder.path().join("datum.toml"), "").unwrap();
         files(folder.path());
         let mut built = Built {
             folder,
+            cwd: cwd.to_owned(),
             scene: Scene::default(),
         };
         std::fs::write(built.design(), source).unwrap();
@@ -56,7 +62,10 @@ impl Built {
             "--out",
             out.to_str().unwrap(),
         ];
-        let done = datum(&[&command[..], more].concat()).output().unwrap();
+        let done = datum(&[&command[..], more].concat())
+            .current_dir(cwd)
+            .output()
+            .unwrap();
         assert!(
             done.status.success(),
             "{}",
@@ -80,6 +89,7 @@ impl Built {
 
     fn ask_with(&self, query: Query, env: &[(&str, &str)]) -> Result<Answer, QueryError> {
         let mut child = datum(&["__display-mounting", self.out().to_str().unwrap()])
+            .current_dir(&self.cwd)
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -109,6 +119,72 @@ impl Built {
     fn named(&self, node: u32) -> &str {
         &self.scene.nodes[node as usize].name
     }
+}
+
+fn bundled_pin(unrelated: bool) {
+    use sha2::{Digest, Sha256};
+    let cwd = tempfile::tempdir().expect("working directory");
+    let other = cwd.path().join("std/links.datum");
+    if unrelated {
+        std::fs::create_dir(cwd.path().join("std")).expect("unrelated directory");
+        std::fs::write(&other, "different contents").expect("unrelated file");
+    }
+    let built = Built::from_dir(
+        cwd.path(),
+        |_| {},
+        include_str!("fixtures/links/pin.datum"),
+        &[],
+    );
+    let mounting = built.ask(Query::Mounting);
+    let sheet = built.out().join("exploded.svg");
+    let drawn = datum(&[
+        "draw",
+        &built.design().to_string_lossy(),
+        "--exploded",
+        "-o",
+        &sheet.to_string_lossy(),
+    ])
+    .current_dir(cwd.path())
+    .output()
+    .expect("draw");
+    assert!(
+        matches!(&mounting, Ok(Answer::Mounting(m)) if m.assemblies.len() == 1)
+            && drawn.status.success()
+            && sheet.is_file(),
+        "{mounting:?} {}",
+        String::from_utf8_lossy(&drawn.stderr)
+    );
+    let sources: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(built.out().join(SOURCES_FILE)).expect("source list"),
+    )
+    .expect("JSON");
+    assert!(!sources["files"]
+        .as_array()
+        .expect("disk files")
+        .iter()
+        .any(|f| f["path"] == other.to_string_lossy().as_ref()));
+    assert_eq!(
+        sources["bundled"]["std/links.datum"],
+        format!("{:x}", Sha256::digest(datum_core::module::LINKS.as_bytes()))
+    );
+    let read: datum_gate::sources::Sources = serde_json::from_value(sources).expect("sources");
+    if unrelated {
+        std::fs::write(other, "another edit").expect("unrelated edit");
+    }
+    assert_eq!(read.changed(), None);
+    let local = built.folder.path().join("std");
+    std::fs::create_dir(&local).expect("local override");
+    assert_eq!(read.changed(), Some(datum_core::module::clean(&local)));
+}
+
+#[test]
+fn bundled_pin_mounts_and_draws_without_a_disk_copy() {
+    bundled_pin(false);
+}
+
+#[test]
+fn bundled_pin_ignores_a_working_directory_copy() {
+    bundled_pin(true);
 }
 
 /// Every assembly of the scene has an answer of its own, whichever way it ended, and none of the
