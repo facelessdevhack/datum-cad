@@ -106,8 +106,8 @@ const LONG: [&str; 4] = [
 /// alike must not be here.
 const OPEN: &[(&str, &str, &str)] = &[];
 
-/// Examples whose last assembly is not all of the machine, or has parts that a `union` does not take.
-const NO_GROUP: [&str; 2] = ["gripper.datum", "sub_assembly.datum"];
+/// Examples whose last assembly is not all of the machine, or has arguments that a `union` does not take.
+const NO_GROUP: [&str; 3] = ["gripper.datum", "stated_steps.datum", "sub_assembly.datum"];
 
 /// The last `assembly(…)` of the source that an `emit`, a `return` or a `let` has, as a range of bytes.
 fn last_assembly(source: &str) -> Option<std::ops::Range<usize>> {
@@ -240,7 +240,8 @@ impl Line {
 }
 
 /// The lines of a report without what is another one for each way to write the machine: the names of the group
-/// and the numbers of shapes, the places in the source, and how many boxes met on the way.
+/// and the numbers of shapes, the places in the source, how many boxes met on the way, and the `steps:` line to paste
+/// (it is about the source text).
 fn verdict(said: &Said) -> Vec<Line> {
     let lines = said.text.lines().filter(|l| !l.starts_with([' ', '\t']));
     let without = |line: &str| {
@@ -262,6 +263,7 @@ fn verdict(said: &Said) -> Vec<Line> {
         Line::new(&line)
     };
     let lines = lines.filter(|l| !l.contains("` rejected with "));
+    let lines = lines.filter(|l| !l.starts_with("steps: "));
     lines.map(without).collect()
 }
 
