@@ -44,17 +44,14 @@ pub struct NoPose {
 /// Said of a pose the loops allow and the forces do not.
 pub const NO_REST: &str = "the springs, stops and loads find no place to rest";
 
-/// What every joint that moves in a sweep passes through at its samples: `(joint, lowest, highest
-/// value)`. `running`: by sample and joint.
-pub(super) fn travels(running: &[Vec<Option<f64>>]) -> Vec<(usize, f64, f64)> {
-    let joints = running.iter().map(Vec::len).max().unwrap_or(0);
-    (0..joints)
-        .filter_map(|k| {
-            let values = running.iter().filter_map(|v| v.get(k).copied().flatten());
-            let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
-            (hi - lo > MOVES).then_some((k, lo, hi))
+/// (Joint, least and greatest value visited) for each moving joint.
+pub(super) fn travels(reached: &[Option<drives::Travel>]) -> Vec<(usize, f64, f64)> {
+    reached
+        .iter()
+        .enumerate()
+        .filter_map(|(k, t)| {
+            let t = t.as_ref()?;
+            (t.hi - t.lo > MOVES).then_some((k, t.lo, t.hi))
         })
         .collect()
 }
@@ -156,7 +153,7 @@ pub(super) fn even(
     let values: Values = row.into_iter().map(|r| r.2).collect();
     let running =
         drives::running_values((design, &geared), joint, &at_values, &values, base_values);
-    sweep.travels = travels(&running);
+    sweep.travels = travels(&drives::visited(design, &running));
 
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))
         .map(|(q, (placements, _))| SteppedPose {

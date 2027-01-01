@@ -242,6 +242,7 @@ pub(super) struct Drive {
     pub laps: usize,
     /// The coordinate of every joint at every sample, a pivot's turn as it runs.
     values: Vec<Vec<Option<f64>>>,
+    travel: Vec<Option<Travel>>,
     /// Some sample has no pose for a reason that is no failure ([`super::Undecided`]).
     undecided: bool,
 }
@@ -251,6 +252,8 @@ pub(super) struct Drive {
 pub(super) struct Travel {
     pub lo: f64,
     pub hi: f64,
+    /// Neighbour allowance for an interior linkage extremum, used only for drive selection.
+    slack: (f64, f64),
 }
 
 const SAME: f64 = 1e-6;
@@ -263,34 +266,91 @@ const CLOSER: usize = 8;
 const BEYOND: f64 = 1e-4;
 
 impl Travel {
-    /// Of the values of one joint at the samples in order; `None` without any.
-    pub(super) fn of(values: &[f64]) -> Option<Travel> {
-        let (&first, rest) = values.split_first()?;
-        Some(rest.iter().fold(
-            Travel {
-                lo: first,
-                hi: first,
-            },
-            |span, &v| Travel {
-                lo: span.lo.min(v),
-                hi: span.hi.max(v),
-            },
-        ))
+    fn of(values: &[f64], linkage: bool) -> Option<Travel> {
+        let end = |sign: f64| {
+            let (at, v) = values
+                .iter()
+                .enumerate()
+                .max_by(|a, b| (sign * a.1).total_cmp(&(sign * b.1)))?;
+            let slack = if !linkage || at == 0 || at + 1 == values.len() {
+                0.
+            } else {
+                (v - values[at - 1]).abs().max((v - values[at + 1]).abs())
+            };
+            Some((*v, slack))
+        };
+        let ((lo, below), (hi, above)) = (end(-1.)?, end(1.)?);
+        Some(Self {
+            lo,
+            hi,
+            slack: (below, above),
+        })
     }
 
     pub(super) fn covers(&self, (lo, hi): (f64, f64)) -> bool {
-        self.lo <= lo + SAME && self.hi >= hi - SAME
+        self.lo - self.slack.0 <= lo + SAME && self.hi + self.slack.1 >= hi - SAME
     }
+}
+
+/// A missing pose separates stretches. Never extend the input interval of a law
+/// by the allowance used to choose between linkage drives.
+pub(super) fn visited(design: &Design, values: &[Vec<Option<f64>>]) -> Vec<Option<Travel>> {
+    let n = values.iter().map(Vec::len).max().unwrap_or(0);
+    let sampled = |rows: &[Vec<Option<f64>>], k, linkage| {
+        let seen: Vec<_> = rows
+            .iter()
+            .filter_map(|row| row.get(k).copied().flatten())
+            .collect();
+        Travel::of(&seen, linkage)
+    };
+    let mut spans: Vec<_> = (0..n).map(|k| sampled(values, k, true)).collect();
+    if design.couples.is_empty() {
+        return spans;
+    }
+    let laws: Vec<_> = design
+        .couples
+        .iter()
+        .filter_map(|c| {
+            let input = c.leader.slot(design);
+            let output = c.follower.slot(design);
+            let span = spans.get_mut(output)?.as_mut()?;
+            span.slack = (0., 0.);
+            Some((input, output, &c.law))
+        })
+        .collect();
+    for stretch in values.split(Vec::is_empty).filter(|s| s.len() > 1) {
+        let mut reached = std::collections::BTreeMap::new();
+        for &(input, output, law) in &laws {
+            let Some(t) = reached
+                .get(&input)
+                .copied()
+                .or_else(|| sampled(stretch, input, false))
+            else {
+                continue;
+            };
+            let Some([(_, lo), (_, hi)]) = law.extrema(t.lo, t.hi) else {
+                continue;
+            };
+            reached.insert(
+                output,
+                Travel {
+                    lo,
+                    hi,
+                    slack: (0., 0.),
+                },
+            );
+            if let Some(span) = spans.get_mut(output).and_then(Option::as_mut) {
+                span.lo = span.lo.min(lo);
+                span.hi = span.hi.max(hi);
+            }
+        }
+    }
+    spans
 }
 
 impl Drive {
     fn travel(&self, k: usize) -> Option<Travel> {
-        let seen: Vec<f64> = self
-            .values
-            .iter()
-            .filter_map(|v| v.get(k).copied().flatten())
-            .collect();
-        Travel::of(&seen)
+        self.travel.get(k).copied().flatten()
     }
 
     /// Whether every other joint can follow it through its whole range.
@@ -744,6 +804,13 @@ pub(super) fn at_samples(
     // A joint that comes back to where it was at the far end (a slider-crank's slide over a
     // symmetric crank range, a pivot turned a full turn) still moves in between. A pivot's turn
     // is compared modulo a full turn.
+    let solved: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
+        .iter()
+        .zip(&probes)
+        .map(|((p, _), v)| p.as_ref().map(|_| v.clone()))
+        .collect();
+    let values = running_values((design, posing.geared), j, &qs, &solved, base_values);
+    let travel = visited(design, &values);
     let moved_with = (ranged.iter().copied())
         .chain((!ranged.contains(&j)).then_some(j))
         .filter(|&k| {
@@ -753,17 +820,19 @@ pub(super) fn at_samples(
                 .collect();
             let first = at.first().copied();
             k == j
+                || (design
+                    .couples
+                    .iter()
+                    .any(|c| c.follower == design.motion_ref(k))
+                    && travel
+                        .get(k)
+                        .is_some_and(|t| t.is_some_and(|span| span.hi - span.lo > SAME)))
                 || (at.iter())
                     .any(|&b| first.is_some_and(|a| moved(design, posing.geared, k, (a, b))))
         })
         .collect();
-    let solved: Vec<Option<Vec<Option<Vec<f64>>>>> = poses
-        .iter()
-        .zip(&probes)
-        .map(|((p, _), v)| p.as_ref().map(|_| v.clone()))
-        .collect();
-    let values = running_values((design, posing.geared), j, &qs, &solved, base_values);
     Drive {
+        travel,
         motion: driver,
         range,
         qs,
@@ -780,25 +849,26 @@ pub(super) fn at_samples(
 }
 
 /// The joints that get through only a part of their range in the sweep of drive `j` from `lo` to
-/// `hi`, itself included, as `(joint, from, to)`. `values`: [`running_values`] of the whole sweep.
+/// `hi`, itself included, as `(joint, from, to)`. `travel`: [`visited`] over the whole sweep.
 pub(super) fn partly(
     design: &Design,
     (j, lo, hi): (usize, f64, f64),
     moved_with: &[usize],
-    values: &[Vec<Option<f64>>],
+    travel: &[Option<Travel>],
 ) -> Vec<(usize, f64, f64)> {
-    let travel = |k: usize| {
-        let seen: Vec<f64> = values
-            .iter()
-            .filter_map(|v| v.get(k).copied().flatten())
-            .collect();
-        Travel::of(&seen)
-    };
     moved_with
         .iter()
         .filter_map(|&k| {
-            let whole = Travel { lo, hi };
-            let t = if k == j { whole } else { travel(k)? };
+            let whole = Travel {
+                lo,
+                hi,
+                slack: (0., 0.),
+            };
+            let t = if k == j {
+                whole
+            } else {
+                travel.get(k).copied().flatten()?
+            };
             if design
                 .couples
                 .iter()

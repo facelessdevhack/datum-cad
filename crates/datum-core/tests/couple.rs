@@ -1025,10 +1025,8 @@ fn main() {
     assert!(bound.is_some_and(|x| x.is_finite() && x >= 8.), "{bound:?}");
 }
 
-#[test]
-fn a_rounded_knot_after_a_ratio_has_both_efforts() {
-    use datum_core::spring_statics::Effort;
-    let source = pair("3")
+fn loaded_table_after_a_ratio() -> String {
+    pair("3")
         .replace("pivot(a,b,0deg,360deg)", "rail(a,b,-1mm,1mm,0.1mm)")
         .replace("0mm,12mm", "-12mm,12mm")
         .replace(
@@ -1040,7 +1038,31 @@ fn a_rounded_knot_after_a_ratio_has_both_efforts() {
             couple(travel,end,[(-3mm,-3mm),(0.3mm,0.3mm),(3mm,5.7mm)]);
             load(output,(0N,0N,-100N));
             emit assembly(base,shaft,sled,last);",
+        )
+}
+
+#[test]
+fn a_nearer_endpoint_does_not_hide_a_table_corner() {
+    use datum_core::spring_statics::Effort;
+    let source = loaded_table_after_a_ratio()
+        .replace("-1mm,1mm,0.1mm", "0mm,1mm,0.00000008mm")
+        .replace(
+            "(-3mm,-3mm),(0.3mm,0.3mm),(3mm,5.7mm)",
+            "(0mm,0mm),(0.0000008mm,0.0000008mm),(3mm,5.9999992mm)",
         );
+    // 3 * 0.00000008 = 0.00000024 mm is nearer the end, but within 1e-6 mm
+    // of the corner. The two slopes give 3 * 100 N and 3 * 2 * 100 N.
+    let effort = effort_of(&source, 0, 8e-8);
+    assert!(
+        matches!(effort, Effort::Sides([a,b]) if (a-300.).abs()<1e-5 && (b-600.).abs()<1e-5),
+        "{effort:?}"
+    );
+}
+
+#[test]
+fn a_rounded_knot_after_a_ratio_has_both_efforts() {
+    use datum_core::spring_statics::Effort;
+    let source = loaded_table_after_a_ratio();
     // 0.1 * 3 = 0.3 mm. At this knot 100 N * 3 * (1 or 2) gives 300 or 600 N.
     for at in [0.1, 0.1 - 2e-7, 0.1 + 2e-7] {
         let effort = effort_of(&source, 0, at);
@@ -1076,9 +1098,8 @@ fn an_external_rail_drives_a_free_gear_pair() {
     reject(&held, "E0647", &["gear_drive"]);
 }
 
-#[test]
-fn an_unloaded_kink_does_not_change_the_holding_torque() {
-    let source = format!(
+fn pivot_with_kink() -> String {
+    format!(
         "fn lift(a: Angle) -> Length {{ return max(a/90deg, -a/90deg) * 2mm; }} {}",
         pair("lift")
             .replace("0deg,360deg", "-90deg,90deg,0deg")
@@ -1086,7 +1107,25 @@ fn an_unloaded_kink_does_not_change_the_holding_torque() {
                 "emit assembly",
                 "load(b,(0N,0N,0N),(0N*1mm,0N*1mm,100N*1mm)); emit assembly"
             )
-    );
+    )
+}
+
+#[test]
+fn a_transverse_force_does_no_work_through_a_kink() {
+    let loaded = |force: &str| {
+        pivot_with_kink().replace("emit assembly", &format!("load(d,{force}); emit assembly"))
+    };
+    // (100,0,0) N dotted with any (0,0,dz) mm is zero. Only +100 N mm needs cancelling.
+    let effort = effort_of(&loaded("(100N,0N,0N)"), 0, 0.)
+        .value()
+        .expect("unique");
+    assert!((effort + 100.).abs() < 1e-5, "{effort}");
+    reject(&loaded("(100N,0N,1N)"), "E0841", &["corner"]);
+}
+
+#[test]
+fn an_unloaded_kink_does_not_change_the_holding_torque() {
+    let source = pivot_with_kink();
     // The unloaded sled does no work. The hold cancels +100 N mm in both directions.
     let effort = effort_of(&source, 0, 0.).value().expect("unique torque");
     assert!((effort + 100.).abs() < 1e-5, "{effort}");
@@ -1107,6 +1146,10 @@ fn an_unloaded_kink_does_not_change_the_holding_torque() {
 }
 
 fn drag_from_a_corner(source: &str, target: f64) -> [f64; 2] {
+    drag_member_from_corner(source, target, 2)
+}
+
+fn drag_member_from_corner(source: &str, target: f64, member: usize) -> [f64; 2] {
     use datum_core::drag::{Drag, Grab, Sight};
     let d = design(
         &source
@@ -1115,7 +1158,7 @@ fn drag_from_a_corner(source: &str, target: f64) -> [f64; 2] {
     );
     let drag = Drag::new(&d, &datum_core::assembly::build_graph(&d), &[]).expect("drag");
     let grab = Grab {
-        member: 2,
+        member,
         point: [0.; 3],
     };
     let sight = Sight {
@@ -1127,7 +1170,26 @@ fn drag_from_a_corner(source: &str, target: f64) -> [f64; 2] {
         .pull(&drag.home().coordinates, &grab, &sight)
         .expect("pull");
     let q = moved.pose.coordinates;
-    [q[0][0], q[1][0]]
+    [q[0][0], q[member - 1][0]]
+}
+
+#[test]
+fn dragging_the_second_follower_off_a_dwell() {
+    let source = pair("[(-1rad,-1mm),(0rad,0mm),(1rad,0mm)]").replace(
+        "emit assembly(base,shaft,sled);",
+        "
+          let last = box(8mm,5mm,2mm);
+          let end = rail(provide(base.last, Fit { d: 1mm }, mark),
+              provide(last.pad, Fit { d: 2mm }, bore), -6mm, 6mm);
+          couple(travel,end,2);
+          emit assembly(base,shaft,sled,last);",
+    );
+    // -0.5 mm / 2 / (1 mm/rad) = -0.25 rad.
+    let [angle, lift] = drag_member_from_corner(&source, -0.5, 3);
+    assert!(
+        (angle + 0.25).abs() < 1e-5 && (lift + 0.5).abs() < 1e-5,
+        "{angle}, {lift}"
+    );
 }
 
 #[test]
@@ -1159,4 +1221,26 @@ fn dragging_through_a_function_kink_uses_each_side() {
             "{angle}, {lift}"
         );
     }
+}
+
+#[test]
+fn a_followers_coverage_includes_the_peak_between_poses() {
+    // Each of the 16 periods has lift 0 at its ends and 0.02 * (1 - (-1)) = 0.04 mm halfway.
+    let code = format!(
+        "fn pulse(q: Angle) -> Length {{ return 0.02mm * (1 - cos(16*q)); }} {}",
+        pair("pulse")
+    );
+    let d = design(&code);
+    let g = datum_core::assembly::build_graph(&d);
+    let r =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    let sweep = &r.sweeps[0];
+    assert!(
+        sweep
+            .travels
+            .iter()
+            .any(|&(j, lo, hi)| j == 1 && lo.abs() < 1e-8 && (hi - 0.04).abs() < 1e-8),
+        "{:?}",
+        sweep.travels
+    );
 }

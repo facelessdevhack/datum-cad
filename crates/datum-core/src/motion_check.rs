@@ -1614,10 +1614,11 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
             }
             let running =
                 drives::running_values((design, &geared), slot, &qs, &values, &base_values);
+            let reached = drives::visited(design, &running);
             if design.motion_coordinate(slot).at.is_none() {
-                sweep.partly = drives::partly(design, (slot, lo, hi), &moved_with, &running);
+                sweep.partly = drives::partly(design, (slot, lo, hi), &moved_with, &reached);
             }
-            sweep.travels = poses::travels(&running);
+            sweep.travels = poses::travels(&reached);
             for (s, (q, v)) in qs.iter().zip(&values).enumerate() {
                 let Some(v) = v else {
                     sweep.unsolved.push(*q);

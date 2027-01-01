@@ -865,10 +865,16 @@ fn solve_root(
         .iter()
         .flat_map(|s| s.sites)
         .chain(stops.iter().flat_map(|s| s.sites))
-        .chain(loads.iter().map(|l| l.site))
         .map(|site| site.member);
     for m in members {
         if let Some(w) = watched.get_mut(m) {
+            *w = true;
+        }
+    }
+    let without_loads = (walk.carried_by()[1] && !loads.is_empty())
+        .then(|| observed_coordinates(&walk, &watched, &springs));
+    for load in &loads {
+        if let Some(w) = watched.get_mut(load.site.member) {
             *w = true;
         }
     }
@@ -882,6 +888,9 @@ fn solve_root(
             alone
         }
     };
+    let load_only: Vec<_> = (walk.coordinates.len() + walk.virtual_count..alone.len())
+        .filter(|&i| alone[i] && without_loads.as_ref().is_some_and(|seen| !seen[i]))
+        .collect();
     let needed = walk.with_followers(&alone, pinions.iter().map(|p| p.0));
     let observed: Vec<_> = (0..walk.coordinates.len() + walk.virtual_count)
         .map(|i| walk.motion(i).is_none_or(|m| needed.contains(&m)))
@@ -890,6 +899,7 @@ fn solve_root(
         design,
         graph,
         walk: &walk,
+        load_only: &load_only,
         needed: &needed,
         observed: &observed,
         alone: &alone,
@@ -943,6 +953,7 @@ struct Model<'a> {
     walk: &'a StaticsWalk,
     /// Per unknown, whether it or anything that follows it is among the [`observed_coordinates`].
     observed: &'a [bool],
+    load_only: &'a [usize],
     needed: &'a BTreeSet<MotionRef>,
     /// [`observed_coordinates`] of this model.
     alone: &'a [bool],
@@ -958,6 +969,7 @@ struct Model<'a> {
 
 #[derive(Clone)]
 struct Sample {
+    load_path: Option<BTreeSet<MotionRef>>,
     constraints: Vec<(StaticsConstraint, f64)>,
     lengths: Vec<AxialGap>,
     stops: Vec<[Transform; 2]>,
@@ -1091,8 +1103,41 @@ impl Model<'_> {
     }
 
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
-        let q = self.expand(base, x)?;
-        self.geometry(&q, x)
+        let mut q = self.expand(base, x)?;
+        let mut sample = self.geometry(&q, x)?;
+        if !self.load_only.is_empty() {
+            let mut seen = self.alone.to_vec();
+            for &i in self.load_only {
+                // Check both sides of a path join. Keep each nonzero contribution
+                // separately so opposing loads cannot hide one another.
+                let mut works = false;
+                for before in [false, true] {
+                    let p = self.partial(x, &mut q, (&sample, &[]), i, before, false)??;
+                    works |= p.largest != 0.
+                        || !p.work.is_finite()
+                        || self
+                            .loads
+                            .iter()
+                            .zip(p.angular)
+                            .any(|(l, w)| l.spec.couple != [0.; 3] && w != [0.; 3]);
+                    if works {
+                        break;
+                    }
+                }
+                seen[i] = works;
+            }
+            if seen != self.alone {
+                sample.load_path = Some(
+                    self.walk
+                        .with_followers(&seen, self.pinions.iter().map(|p| p.0)),
+                );
+            }
+        }
+        Some(sample)
+    }
+
+    fn needed_at<'s>(&'s self, sample: &'s Sample) -> &'s BTreeSet<MotionRef> {
+        sample.load_path.as_ref().unwrap_or(self.needed)
     }
 
     /// The sample at the coordinates `q` as they are, whatever ties some of them; `x` for the virtual ones.
@@ -1239,6 +1284,7 @@ impl Model<'_> {
             return None;
         }
         Some(Sample {
+            load_path: None,
             constraints,
             lengths,
             stops,
@@ -1266,10 +1312,13 @@ impl Model<'_> {
     }
 
     /// The refusal where a `couple` passes force on through a function that has a corner at `x`.
-    fn corner(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Diagnostic> {
+    fn corner(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Diagnostic> {
         let q = self.expand(base, x)?;
-        let law =
-            (self.design.couples).get(self.walk.without_slope(self.design, &q, self.needed)?)?;
+        let law = (self.design.couples).get(self.walk.without_slope(
+            self.design,
+            &q,
+            self.needed_at(sample),
+        )?)?;
         let [leader, follower] = &law.names;
         let why = format!(
             "the function that ties {follower} to {leader} has a corner at this position, so the force through it \
@@ -1285,14 +1334,27 @@ impl Model<'_> {
     }
 
     /// How every joint coordinate changes at `q` along `sign * axis` of the unknowns.
-    fn rates_along(&self, q: &[Vec<f64>], axis: &[f64], sign: f64) -> Option<Vec<Vec<f64>>> {
+    fn rates_along(
+        &self,
+        q: &[Vec<f64>],
+        sample: &Sample,
+        axis: &[f64],
+        sign: f64,
+    ) -> Option<Vec<Vec<f64>>> {
         let mut sum: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
         for (j, &by) in axis.iter().enumerate().take(self.walk.coordinates.len()) {
             if by == 0.0 {
                 continue;
             }
             let by = sign * by;
-            let (rates, _) = self.walk.rates(self.design, q, j, by < 0., self.needed)?;
+            let (rates, _) = self.walk.rates(
+                self.design,
+                q,
+                j,
+                by < 0.,
+                self.needed_at(sample),
+                &BTreeMap::new(),
+            )?;
             for (sum, rate) in sum.iter_mut().flatten().zip(rates.iter().flatten()) {
                 *sum += by * rate;
             }
@@ -1301,13 +1363,19 @@ impl Model<'_> {
     }
 
     /// How far along `axis` of the unknowns and back from `x` every law and rack of a train goes, at most `step`.
-    fn room(&self, base: &[Vec<f64>], x: &[f64], axis: &[f64], step: f64) -> Option<[f64; 2]> {
+    fn room(
+        &self,
+        base: &[Vec<f64>],
+        (x, sample): (&[f64], &Sample),
+        axis: &[f64],
+        step: f64,
+    ) -> Option<[f64; 2]> {
         if !self.walk.geared() {
             return Some([step; 2]);
         }
         let q = self.expand(base, x)?;
         let room = |sign| {
-            let rates = self.rates_along(&q, axis, sign)?;
+            let rates = self.rates_along(&q, sample, axis, sign)?;
             Some(self.walk.room(self.design, &q, &rates, step))
         };
         let (forward, back) = (room(1.)?, room(-1.)?);
@@ -1320,11 +1388,16 @@ impl Model<'_> {
 
     /// The fastest turn of a train that a measurement sees, in rad, along `axis` of the unknowns: a finite step is
     /// made smaller by it. 0 without a train.
-    fn max_turn(&self, base: &[Vec<f64>], x: &[f64], axis: &[f64]) -> Option<f64> {
+    fn max_turn(
+        &self,
+        base: &[Vec<f64>],
+        (x, sample): (&[f64], &Sample),
+        axis: &[f64],
+    ) -> Option<f64> {
         if !self.walk.geared() {
             return Some(0.0);
         }
-        let rates = self.rates_along(&self.expand(base, x)?, axis, 1.)?;
+        let rates = self.rates_along(&self.expand(base, x)?, sample, axis, 1.)?;
         let seen = (0..self.alone.len()).filter(|&i| self.alone[i]);
         let turns = seen.filter_map(|i| self.walk.motion(i)).filter(|m| {
             let joint = self.design.mech_joints.get(m.joint);
@@ -1373,6 +1446,17 @@ impl Model<'_> {
         sample: &Sample,
         before: bool,
     ) -> Option<Linearization> {
+        self.difference_with(base, x, sample, before, &BTreeMap::new())
+    }
+
+    fn difference_with(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        before: bool,
+        slopes: &BTreeMap<MotionRef, f64>,
+    ) -> Option<Linearization> {
         let mut out = Linearization::new(
             x.len(),
             sample.constraints.len(),
@@ -1416,7 +1500,9 @@ impl Model<'_> {
             if !self.walk.geared() || still || j >= self.walk.coordinates.len() {
                 continue;
             }
-            let (rates, jumps) = self.walk.rates(self.design, &q, j, before, self.needed)?;
+            let (rates, jumps) =
+                self.walk
+                    .rates(self.design, &q, j, before, self.needed_at(sample), slopes)?;
             if jumps {
                 out.joins.push(j);
             }
@@ -1812,7 +1898,7 @@ impl Model<'_> {
             .sample(&base, &x)
             .ok_or_else(|| fail("the closed seed pose could not be evaluated"))?;
         let seed_diff = self.difference(&base, &x, &sample).ok_or_else(|| {
-            let corner = self.corner(&base, &x);
+            let corner = self.corner(&base, &x, &sample);
             corner.unwrap_or_else(|| fail("the closed seed derivatives could not be evaluated"))
         })?;
         let seed_x = x.clone();
@@ -2239,8 +2325,8 @@ impl Model<'_> {
                 .collect()
         };
         let mut trial = x.to_vec();
-        let step = HESSIAN_FD / length.max(self.max_turn(ramp.base, x, direction)?);
-        let [forward, back] = self.room(ramp.base, x, direction, step)?;
+        let step = HESSIAN_FD / length.max(self.max_turn(ramp.base, (x, at), direction)?);
+        let [forward, back] = self.room(ramp.base, (x, at), direction, step)?;
         if forward + back <= 0.0 {
             return None;
         }
@@ -2521,6 +2607,15 @@ impl Model<'_> {
         let tangent = critical_tangent(diff, &system);
         let mut drivers = self.drivers(sample, diff, &system, &all);
         if !diff.joins.is_empty() {
+            if diff.joins.len() > 1 && self.walk.carried_by()[1] {
+                self.common_slopes(ramp.base, x, sample, &working)
+                    .ok_or_else(|| {
+                        self.error(
+                            "cannot balance all free motions with one slope per corner",
+                            "E0843",
+                        )
+                    })?;
+            }
             let left = &self
                 .difference_beside(ramp.base, x, sample, true)
                 .ok_or_else(|| fail("the incoming effort could not be evaluated"))?;
@@ -2531,7 +2626,7 @@ impl Model<'_> {
             let other = balance(&working)?;
             for axis in &tangent {
                 if diff.joins.iter().any(|&j| axis[j].abs() > RANK_TOL) {
-                    self.check_corner(ramp, x, axis, &working, [&system, &other])?;
+                    self.check_corner(ramp, (x, sample), axis, &working, [&system, &other])?;
                 }
             }
             let from_left = self.drivers(sample, left, &other, &balance(&touching)?);
@@ -2705,12 +2800,83 @@ impl Model<'_> {
         Ok(())
     }
 
+    /// One signed follower/leader slope per table corner, shared by every work column.
+    /// Search within the slope intervals, then check the full balance at the chosen slopes.
+    fn common_slopes(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        working: &[bool],
+    ) -> Option<()> {
+        let q = self.expand(base, x)?;
+        let mut corners = Vec::new();
+        let mut slopes = BTreeMap::new();
+        for c in self
+            .design
+            .couples
+            .iter()
+            .filter(|c| self.needed_at(sample).contains(&c.follower))
+        {
+            let at = *c.leader.get(&q)?;
+            if let Some((a, true)) = c.law.derivative(at, true) {
+                let b = c.law.derivative(at, false)?.0;
+                corners.push((c.follower, a, b));
+                slopes.insert(c.follower, a.midpoint(b));
+            }
+        }
+        if corners.is_empty() {
+            return Some(());
+        }
+        let balance = |slopes: &BTreeMap<MotionRef, f64>| {
+            let d = self.difference_with(base, x, sample, false, slopes)?;
+            let system = System::new(sample, &d, working, &d.gradient, true)?;
+            let ok = system.converged(EQUILIBRIUM_TOL)
+                && system
+                    .stops()
+                    .all(|(_, force)| force >= -EQUILIBRIUM_TOL * system.scale);
+            Some((system.balance, ok))
+        };
+        if balance(&slopes)?.1 {
+            return Some(());
+        }
+        for _ in 0..MAX_NEWTON {
+            let mut changed = false;
+            for &(m, a, b) in &corners {
+                let was = slopes.insert(m, a)?;
+                let (lo, _) = balance(&slopes)?;
+                slopes.insert(m, b);
+                let (mut change, _) = balance(&slopes)?;
+                add_scaled(&mut change, &lo, -1.);
+                let scale = dot(&change, &change);
+                let next = if scale > 0. {
+                    let t = (-dot(&lo, &change) / scale).clamp(0., 1.);
+                    (a + t * (b - a)).clamp(a.min(b), a.max(b))
+                } else {
+                    was
+                };
+                if !next.is_finite() {
+                    return None;
+                }
+                changed |= next != was;
+                slopes.insert(m, next);
+            }
+            if balance(&slopes)?.1 {
+                return Some(());
+            }
+            if !changed {
+                break;
+            }
+        }
+        None
+    }
+
     /// Test each side separately. A rising first variation on one side can mask
     /// negative curvature on the other in the central difference.
     fn check_corner(
         &self,
         ramp: &Ramp<'_>,
-        x: &[f64],
+        (x, at): (&[f64], &Sample),
         axis: &[f64],
         working: &[bool],
         [right, left]: [&System<'_>; 2],
@@ -2721,9 +2887,11 @@ impl Model<'_> {
                 "E0843",
             )
         };
-        let turn = self.max_turn(ramp.base, x, axis).ok_or_else(ambiguous)?;
+        let turn = self
+            .max_turn(ramp.base, (x, at), axis)
+            .ok_or_else(ambiguous)?;
         let [forward, back] = self
-            .room(ramp.base, x, axis, HESSIAN_FD / turn.max(1.))
+            .room(ramp.base, (x, at), axis, HESSIAN_FD / turn.max(1.))
             .ok_or_else(ambiguous)?;
         for step in [forward, -back] {
             let sign = step.signum();
@@ -2792,6 +2960,11 @@ impl Model<'_> {
             let mut direction = vec![0.0; x.len()];
             for (axis, d) in tangent.iter().zip(v) {
                 add_scaled(&mut direction, axis, d);
+            }
+            if diff.joins.iter().any(|&j| direction[j].abs() > RANK_TOL) {
+                return Err(ambiguous(
+                    "a combined motion at the corner has no restoring curvature",
+                ));
             }
             modes.push(direction);
         }
@@ -2956,8 +3129,8 @@ impl Model<'_> {
         let expected = x.len() - tangent.len();
         let steps: Option<Vec<_>> = (tangent.iter())
             .map(|axis| {
-                let turn = self.max_turn(ramp.base, x, axis)?;
-                self.room(ramp.base, x, axis, 0.01 / turn.max(1.0))
+                let turn = self.max_turn(ramp.base, (x, at_sample), axis)?;
+                self.room(ramp.base, (x, at_sample), axis, 0.01 / turn.max(1.0))
             })
             .collect();
         let probes: Vec<Vec<f64>> = (tangent.iter().zip(steps.ok_or_else(rank_error)?))
@@ -3013,13 +3186,13 @@ impl Model<'_> {
         };
         // Check the input scale too: a faster observed shaft can mask
         // changes of work on a slower one at the follower's probe scale.
-        let rate = self.max_turn(ramp.base, x, mode);
+        let rate = self.max_turn(ramp.base, (x, base), mode);
         let rate = rate.ok_or_else(ambiguous)?.max(1.0);
         let steps = [-0.1, -0.01, 0.01, 0.1];
         let input = steps.into_iter().filter(|_| rate > 1.0);
         for step in steps.map(|s| s / rate).into_iter().chain(input) {
             let [forward, back] = self
-                .room(ramp.base, x, mode, step.abs())
+                .room(ramp.base, (x, base), mode, step.abs())
                 .ok_or_else(ambiguous)?;
             let mut q = x.to_vec();
             add_scaled(&mut q, mode, if step > 0. { forward } else { -back });
@@ -3087,7 +3260,7 @@ impl Model<'_> {
             .design
             .couples
             .iter()
-            .filter(|c| self.needed.contains(&c.follower))
+            .filter(|c| self.needed_at(sample).contains(&c.follower))
         {
             let Some(&(range, rate)) = rates.get(&c.leader) else {
                 continue;
@@ -3117,7 +3290,7 @@ impl Model<'_> {
             self.walk
                 .followers
                 .iter()
-                .filter(|m| self.needed.contains(m)),
+                .filter(|m| self.needed_at(sample).contains(m)),
         ) {
             if m.component != 0
                 || !matches!(

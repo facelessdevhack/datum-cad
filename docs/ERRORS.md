@@ -3870,7 +3870,8 @@ range, simplify the mechanism, or prescribe the driver.
 
 The closure rank changes along the settled branch, or a passive coupled mode
 has negative or unresolved restoring curvature at the equilibrium. At a free
-corner the energy must rise on both sides.
+corner the energy must rise in every direction. If no single slope per corner
+can be shown to balance all the free motions together, the rest is undecided.
 
 **Fix:** stabilize the mechanism or prescribe the ambiguous driver.
 
