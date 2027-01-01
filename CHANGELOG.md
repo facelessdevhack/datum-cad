@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.57.0.0] - 2027-01-01
+
+### Added
+
+- You can put spring sites and the full list of a ride's links in an assembly's steps.
+- Springs under one lid share a hold until the last fastening takes the load.
+- A chain can go in before its cover. Later parts must clear the closed chain.
+- The order found by datum assembly now includes named spring sites and link lists.
+- Datum explains when a bench group would have to carry a loaded spring or a chain whose movement it cannot check.
+- Spring checks include support under the first seat, seating order and the hold needed while a bolt goes in.
+
 ## [0.56.0.0] - 2027-01-01
 
 ### Added
