@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.54.0.0] - 2027-01-01
+
+### Added
+
+- **Springs, loads and drive torque act through gears and racks.** An assembly with a `gear_drive`, or a `rack_drive` beside a
+  `rail` or `slide`, was refused with `E0841`. Now `drive_torque` and `drive_force` give the holding effort through gear trains,
+  planetary gears, worms, bevel gears and racks, and a machine with springs comes to rest where all parts of the train are
+  in balance. A 20-tooth gear holding a 60-tooth gear against 300 N·mm needs 100 N·mm. Friction is not counted, and a worm
+  gets no credit for holding itself.
+- Still refused with `E0841`: a linkage loop that holds a joint of the train, and a second hold on a following shaft.
+
+### Fixed
+
+- **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
+- A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+
 ## [0.52.0.0] - 2026-12-31
 
 ### Added
