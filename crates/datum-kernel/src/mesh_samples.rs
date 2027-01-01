@@ -2,16 +2,16 @@
 //! places.
 
 use occt_brepadaptor::BRepAdaptorSurface;
-use occt_geom::{GeomSurface, HSurface};
-use occt_gp::XYZ;
+use occt_classify::fclass2d::FClass2d;
+use occt_geom::{GeomCurve, GeomSurface, HSurface};
+use occt_gp::{Pnt2d, XYZ};
 use occt_parallel::work;
-use occt_topo::Location;
-use occt_topo::{Explorer, ShapeEnum};
+use occt_topo::{brep::tool, Edge, Explorer, Location, ShapeEnum, State};
 
 use crate::context::{private_copy, OcctCtx};
 use crate::error::{called, fail, Answer, Result};
 use crate::mesh_bounds::flat;
-use crate::meshed::{mesh_coarsely, MeshedFace};
+use crate::meshed::MeshedFace;
 use crate::meshes::hold;
 
 /// Weights of the corners of a triangle: all that are a multiple of 1/n.
@@ -30,26 +30,30 @@ impl OcctCtx {
     pub fn collision_face_bounds(&self, h: usize, deflection: f64) -> Result<Vec<f64>> {
         called("collision_face_bounds", || {
             let own = private_copy(&self.shape(h)?.located(Location::default()))?;
-            mesh_coarsely(&own, deflection)?;
+            let (_, strips) = crate::meshes::collision_faces(&own, deflection)?;
             let mut out = Vec::new();
             for face in Explorer::find(&own, ShapeEnum::Face) {
                 work::tick();
                 let Some(face) = MeshedFace::of(&face)? else {
                     fail!("a face was not meshed");
                 };
-                out.extend(bounds_and_samples(&face)?);
+                out.extend(bounds_and_samples(
+                    &face,
+                    strips.contains(&face.face.tshape_addr()),
+                )?);
             }
             Ok(out)
         })
     }
 }
 
-fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
+fn bounds_and_samples(face: &MeshedFace, strip: bool) -> Answer<[f64; 10]> {
     let (kind, bound) = match flat(face)? {
         Some(flat) => {
             let tolerance = occt_topo::brep::tool::tolerance_face(&face.face);
             (1.0, flat.normal + flat.inplane + tolerance)
         }
+        None if strip => (2.0, face.mesh.read().deflection),
         None => match hold(face, crate::meshes::COLLISION_LIMIT)? {
             Some(proven) => (2.0, proven),
             None => (0.0, -1.0),
@@ -74,6 +78,30 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
         (0.0_f64, 0.0_f64)
     } else {
         (-1.0, -1.0)
+    };
+    let distance = |p| {
+        corners
+            .iter()
+            .map(|c| to_triangle(p, c))
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Straight in UV between adjacent trim points can leave an
+    // oblique end cut. Sample the trim itself and the face inside it.
+    let trim = if strip && few {
+        for edge in Explorer::find(&face.face, ShapeEnum::Edge) {
+            let edge = Edge::from_shape_unchecked(edge);
+            let (curve, a, b) = tool::curve_transformed(&edge)?;
+            if let Some(curve) = curve {
+                for k in 0..=64 {
+                    work::tick();
+                    let p = curve.d0(a + (b - a) * f64::from(k) / 64.0)?;
+                    to_mesh = to_mesh.max(distance(p.xyz()));
+                }
+            }
+        }
+        Some(FClass2d::new(&face.face, 1e-9)?)
+    } else {
+        None
     };
     for (t, c) in mesh.triangles.iter().zip(&corners) {
         work::tick();
@@ -101,11 +129,13 @@ fn bounds_and_samples(face: &MeshedFace) -> Answer<[f64; 10]> {
             work::tick();
             let (place, on) = pair(w);
             let there = at(place)?;
-            let near = corners
-                .iter()
-                .map(|c| to_triangle(there, c))
-                .fold(f64::INFINITY, f64::min);
-            to_mesh = to_mesh.max(near);
+            let state = match &trim {
+                Some(c) => c.perform(&Pnt2d::new(place.0, place.1), true)?,
+                None => State::In,
+            };
+            if state != State::Out {
+                to_mesh = to_mesh.max(distance(there));
+            }
             to_surface = to_surface.max(to_the_surface(surface, on, place)?);
         }
     }

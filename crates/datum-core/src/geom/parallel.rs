@@ -52,10 +52,10 @@
 //!
 //! ## Groups, threads, the switch
 //!
-//! Jobs of the same part (the content digest of their root below the moves that place it)
-//! form one GROUP that one worker lowers in walk order: the second instance of a part then
-//! reuses the first one's work through that worker's geometry memo and cache, as the serial
-//! walk does (a group of more than a worker's share of the jobs is split in runs). The
+//! Jobs of the same part (by content below the moves that place it, or of
+//! the gear blank below a bore or cut) form one GROUP. One worker lowers the
+//! group in walk order so its memo and cache can serve subsequent instances.
+//! A group larger than a worker's share of the jobs is split in runs. The
 //! workers of all lowerings in the process together never exceed rayon's thread count
 //! (`RAYON_NUM_THREADS`); with no free slot a lowering stays serial.
 //! `DATUM_PARALLEL_LOWERING=off` (or `0` / `false` / `no`) lowers serially — the reference
@@ -288,10 +288,9 @@ pub(crate) fn plan(
         }
         stack.extend(shape.inputs.iter().rev().copied());
     }
-    // One group per content — of the part itself, whatever moves place it — in the order
-    // of its first member.
+    // One group per part or gear blank, in the order of its first member.
     let keys = memo::content_digests(design, Some(assets), &|_| true);
-    let placed_from = |mut id: ShapeId| {
+    let grouped_by = |mut id: ShapeId| {
         while let Some(shape) = design.shapes.get(id.0) {
             match (&shape.kind, shape.inputs.as_slice()) {
                 (
@@ -300,6 +299,17 @@ pub(crate) fn plan(
                     | ShapeKind::Mirror { .. },
                     &[input],
                 ) => id = input,
+                // The worker can share the blank through its geometry memo
+                // even when different shafts call for different bores.
+                (ShapeKind::Cut | ShapeKind::BoreHole { .. }, &[blank, ..])
+                    if design
+                        .shapes
+                        .get(blank.0)
+                        .and_then(|s| crate::gear::AnyGear::of(&s.kind))
+                        .is_some() =>
+                {
+                    return blank
+                }
                 _ => break,
             }
         }
@@ -308,7 +318,7 @@ pub(crate) fn plan(
     let mut group_of: BTreeMap<memo::GeomDigest, usize> = BTreeMap::new();
     let mut groups: Vec<Vec<ShapeId>> = Vec::new();
     for root in roots {
-        match keys.get(placed_from(root).0).copied().flatten() {
+        match keys.get(grouped_by(root).0).copied().flatten() {
             Some(key) => match group_of.get(&key) {
                 Some(&g) => groups[g].push(root),
                 None => {
@@ -621,6 +631,21 @@ mod tests {
         let design = r.design.expect("an IR");
         let root = crate::history::assembly_root(&design).expect("an assembly root");
         (design, root)
+    }
+
+    #[test]
+    fn different_bores_share_the_job_group_of_their_gear_blank() {
+        let (d, root) = design(
+            "fn miter(bore: Length) -> Solid {
+                return cut(bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm),
+                           cylinder(bore, 12mm, datum_z()));
+             }
+             fn main() {
+                emit union(miter(6.2mm), rotate(miter(4.6mm), 0, 1, 0, 90deg));
+             }",
+        );
+        let p = plan(&d, root, &Default::default(), &|_| false);
+        assert_eq!(p.groups, vec![d.shapes[root.0].inputs.clone()]);
     }
 
     // Value: protects=a part whose sub-tree is shared with another part is never a job (its

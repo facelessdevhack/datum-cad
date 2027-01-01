@@ -49,17 +49,25 @@ pub(crate) fn asked(deflection: f64) -> Parameters {
 
 /// `told`: the deflection that the user knows, for the message.
 pub(crate) fn mesh(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
-    meshed(s, asked(deflection), told)
+    meshed(s, asked(deflection), told, |_| {})
 }
 
 /// The same with fewer triangles, for collisions: what is off by too much is split afterwards, where it is.
 pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
+    mesh_adjusted(s, deflection, |_| {})
+}
+
+pub(crate) fn mesh_adjusted(
+    s: &Shape,
+    deflection: f64,
+    adjust: impl FnOnce(&mut occt_mesh::ModelData),
+) -> Answer<()> {
     let given = Parameters {
         deflection,
         angle: 0.5,
         ..Parameters::default()
     };
-    meshed(s, given, deflection)
+    meshed(s, given, deflection, adjust)
 }
 
 /// Edge partitions for straight tooth strips. The completed faces are
@@ -67,11 +75,16 @@ pub(crate) fn mesh_coarsely(s: &Shape, deflection: f64) -> Answer<()> {
 pub(crate) fn tooth_edges(s: &Shape, deflection: f64, told: f64) -> Answer<()> {
     let mut params = asked(deflection);
     params.control_surface_deflection = false;
-    meshed(s, params, told)
+    meshed(s, params, told, |_| {})
 }
 
-fn meshed(s: &Shape, parameters: Parameters, told: f64) -> Answer<()> {
-    match IncrementalMesh::perform(s, parameters) {
+fn meshed(
+    s: &Shape,
+    parameters: Parameters,
+    told: f64,
+    adjust: impl FnOnce(&mut occt_mesh::ModelData),
+) -> Answer<()> {
+    match IncrementalMesh::with_edges(s, parameters, adjust) {
         Ok(_) => Ok(()),
         Err(e) => Err(not_meshed(e, told)),
     }

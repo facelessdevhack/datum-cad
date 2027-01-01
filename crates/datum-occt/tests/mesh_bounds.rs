@@ -274,3 +274,30 @@ fn a_body_with_loose_edges_has_a_collision_mesh() {
         assert!(f[8] >= 0.0, "{f:?}");
     }
 }
+
+#[test]
+fn the_strip_bound_covers_both_ways_on_each_bevel_wall() {
+    // Plane sections of the tip cone are elliptic at 30 degrees
+    // and hyperbolic at 45 degrees. Both cut the flanks obliquely.
+    for angle in [30, 45] {
+        let (b, h) = build(&format!(
+            "return bevel_gear(1mm, 18, 20deg, 4mm, {angle}deg, 0.1mm);"
+        ));
+        let mut tips_and_roots = 0;
+        let mut flanks = 0;
+        for face in report(&b, h, 0.005) {
+            if face[7] == CONE {
+                tips_and_roots += 1;
+            } else if face[7] == BSPLINE && face[0] != 1.0 {
+                flanks += 1;
+            } else {
+                continue;
+            }
+            assert_eq!(face[0], KIND_CURVED, "{face:?}");
+            assert!(face[3] <= LIMIT, "{angle}° {face:?}");
+            assert!(assert_sound("bevel", &face) >= 0.0);
+        }
+        assert_eq!(tips_and_roots, 2 * 18);
+        assert!(flanks >= 2 * 18);
+    }
+}

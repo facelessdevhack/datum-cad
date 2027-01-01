@@ -70,7 +70,7 @@ fn checked_triangles(s: &Shape, deflection: f64, teeth: bool) -> Answer<Triangle
         }
         let faces = MeshedFace::all(&own)?;
         if teeth && round == 0 {
-            gears::strips(&faces);
+            gears::strips(&faces, false);
         }
         strayed = for_faces(&faces, |face| face.split_to(deflection))?
             .into_iter()
@@ -347,13 +347,40 @@ pub(crate) struct FaceMesh {
     band: [f64; 4],
 }
 
+/// Faces of a private copy and the ones with a strip bound. If a
+/// modified edge runs into a cut the strip cannot cover, use the
+/// original edge partitions on both sides.
+pub(crate) fn collision_faces(
+    s: &Shape,
+    deflection: f64,
+) -> Answer<(Vec<MeshedFace>, std::collections::BTreeSet<usize>)> {
+    let mut changed = std::collections::BTreeSet::new();
+    match crate::meshed::mesh_adjusted(s, deflection, |model| {
+        changed = gears::bevel_edges(model, deflection);
+    })
+    .and_then(|_| MeshedFace::all(s))
+    {
+        Ok(faces) => {
+            let proven = gears::strips(&faces, true);
+            if changed.is_subset(&proven) {
+                return Ok((faces, proven));
+            }
+        }
+        Err(e) if changed.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    clean(s, false)?;
+    mesh_coarsely(s, deflection)?;
+    let faces = MeshedFace::all(s)?;
+    let proven = gears::strips(&faces, false);
+    Ok((faces, proven))
+}
+
 impl CollisionMesh {
     /// Of `s`, which is a private copy where it stands by itself.
     fn of(s: &Shape, deflection: f64) -> Answer<CollisionMesh> {
         require_deflection(deflection)?;
-        mesh_coarsely(s, deflection)?;
-        let faces = MeshedFace::all(s)?;
-        gears::strips(&faces);
+        let (faces, _) = collision_faces(s, deflection)?;
         let known: std::collections::BTreeMap<usize, FaceMesh> = faces
             .iter()
             .map(|face| face.mesh.addr())

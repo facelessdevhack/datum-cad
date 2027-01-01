@@ -1,10 +1,15 @@
 //! Triangulation of ruled spur and bevel gear walls. The two end curves
 //! already have a partition shared with the end caps.
 
+use crate::mesh_bounds::bevel::{apex, flank, ruled};
 use crate::mesh_bounds::{off_the_chords, untrimmed};
 use crate::meshed::MeshedFace;
-use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, Surface};
+use occt_geom::{Curve, GeomCurve, GeomSurface, HCurve, HSurface, Surface};
+use occt_mesh::{EdgeData, ModelData};
 use occt_parallel::work;
+use occt_topo::brep::tool;
+use occt_topo::{Explorer, Orientation, ShapeEnum};
+use std::collections::BTreeSet;
 
 fn basis(face: &MeshedFace) -> Option<&HCurve> {
     let Surface::LinearExtrusion(s) = &**untrimmed(face.surface.as_ref()?) else {
@@ -55,32 +60,6 @@ fn base_circle(c: &HCurve) -> Option<[i64; 4]> {
     Some([x, y, z, base.abs()].map(|v| (v * 1e5).round() as i64))
 }
 
-/// A straight bevel flank has two cubic sections related by scaling
-/// about the apex. All four pairs of poles must give the same apex.
-fn apex(face: &MeshedFace) -> Option<[i64; 3]> {
-    let Surface::BSpline(s) = &**untrimmed(face.surface.as_ref()?) else {
-        return None;
-    };
-    if !ruled(face) || s.u_degree() != 3 || s.nb_u_poles() != 4 {
-        return None;
-    }
-    let at = |i, j| s.pole(i, j).ok().map(|p| p.xyz());
-    let first = at(1, 1)?;
-    let last = at(1, 2)?;
-    let scale = (at(4, 2)? - last).modulus() / (at(4, 1)? - first).modulus();
-    if !scale.is_finite() || (scale - 1.0).abs() < 1e-8 {
-        return None;
-    }
-    let centre = (last - first * scale) * (1.0 / (1.0 - scale));
-    for i in 2..=4 {
-        if ((at(i, 1)? - centre) * scale - (at(i, 2)? - centre)).modulus() > 1e-7 {
-            return None;
-        }
-    }
-    let (x, y, z) = centre.coord();
-    Some([x, y, z].map(|v| (v * 1e5).round() as i64))
-}
-
 /// The chord and boundary checks apply independently to every face.
 fn repeated<const N: usize>(items: impl Iterator<Item = [i64; N]>) -> bool {
     let mut groups = std::collections::BTreeMap::new();
@@ -94,42 +73,127 @@ fn repeated<const N: usize>(items: impl Iterator<Item = [i64; N]>) -> bool {
     false
 }
 
-fn ruled(face: &MeshedFace) -> bool {
-    matches!(face.surface.as_ref().map(|s|&**untrimmed(s)),Some(Surface::BSpline(s))
-        if s.v_degree()==1 && s.nb_v_poles()==2 && matches!(s.u_degree(),1|3)
-            && !s.is_u_rational() && !s.is_v_rational())
+fn cone(surface: &HSurface) -> bool {
+    matches!(&**untrimmed(surface), Surface::Cone(_))
 }
 
-fn cone(face: &MeshedFace) -> bool {
-    matches!(
-        face.surface.as_ref().map(|s| &**untrimmed(s)),
-        Some(Surface::Cone(_))
-    )
+fn bevel<'a>(surfaces: impl Iterator<Item = &'a HSurface> + Clone) -> bool {
+    surfaces.clone().filter(|s| cone(s)).take(6).count() >= 6 && repeated(surfaces.filter_map(apex))
 }
 
-pub(super) fn strips(faces: &[MeshedFace]) {
+/// Where a plane cuts a ruled bevel wall, the same chords bound the end
+/// face and the strip. Reserve a third of the deflection for an end
+/// chord, including edge tolerance. Return the walls to certify.
+pub(super) fn bevel_edges(model: &mut ModelData, deflection: f64) -> BTreeSet<usize> {
+    let mut changed = BTreeSet::new();
+    let surfaces: Vec<_> = model
+        .faces
+        .iter()
+        .map(|f| tool::surface(&f.face).0)
+        .collect();
+    if !bevel(surfaces.iter().flatten()) {
+        return changed;
+    }
+    for edge in &mut model.edges {
+        work::tick();
+        let [a, b] = &edge.pcurves[..] else { continue };
+        let wall = [(a.face_idx, b.face_idx), (b.face_idx, a.face_idx)]
+            .into_iter()
+            .find(|&(wall, end)| {
+                surfaces[wall].as_ref().is_some_and(ruled)
+                    && surfaces[end]
+                        .as_ref()
+                        .is_some_and(|s| matches!(&**untrimmed(s), Surface::Plane(_)))
+            });
+        if let Some((wall, _)) = wall {
+            if combine_chords(edge, deflection).is_some() {
+                changed.insert(model.faces[wall].face.tshape_addr());
+            }
+        }
+    }
+    changed
+}
+
+fn combine_chords(edge: &mut EdgeData, deflection: f64) -> Option<()> {
+    let n = edge.curve.len();
+    if !(3..=64).contains(&n)
+        || edge.status != 0
+        || edge.degenerated
+        || !edge.same_range
+        || !edge.same_param
+        || edge.curve.points.len() != n
+        || edge
+            .pcurves
+            .iter()
+            .any(|c| c.len() != n || c.points.len() != n || c.indices.len() != n)
+        || Explorer::find(&edge.edge, ShapeEnum::Vertex)
+            .any(|v| v.orientation() == Orientation::Internal)
+    {
+        return None;
+    }
+    let (curve, first, last) = tool::curve_transformed(&edge.edge).ok()?;
+    let curve = curve?;
+    let limit = deflection.min(edge.deflection) / 3.0 - tool::tolerance_edge(&edge.edge);
+    let params = &edge.curve.parameters;
+    if params[0] != first || params[n - 1] != last {
+        return None;
+    }
+    let mut drop = Vec::new();
+    let mut start = 0;
+    for end in 2..n {
+        work::tick();
+        let pair = [start, end];
+        let places = pair.map(|i| params[i]);
+        let corners = pair.map(|i| edge.curve.points[i].xyz());
+        let off = off_the_chords(&curve, &places, &corners).ok()??;
+        if off <= limit {
+            drop.push(end - 1);
+        } else {
+            start = end - 1;
+        }
+    }
+    if drop.is_empty() {
+        return None;
+    }
+    for i in drop.into_iter().rev() {
+        edge.curve.remove_point(i);
+        for c in &mut edge.pcurves {
+            c.remove_point(i);
+        }
+    }
+    Some(())
+}
+
+pub(super) fn strips(faces: &[MeshedFace], collision: bool) -> BTreeSet<usize> {
+    let mut proven = BTreeSet::new();
     let straight = repeated(faces.iter().filter_map(basis).filter_map(base_circle));
-    let bevel = faces.iter().filter(|face| cone(face)).take(6).count() >= 6
-        && repeated(faces.iter().filter_map(apex));
+    let bevel = bevel(faces.iter().filter_map(|f| f.surface.as_ref()));
     if !straight && !bevel {
-        return;
+        return proven;
     }
     for face in faces {
         work::tick();
-        if let Some(curve) = basis(face).filter(|_| straight) {
-            strip(face, Some(curve));
-        } else if bevel && (ruled(face) || cone(face)) {
-            strip(face, None);
+        let curve = basis(face).filter(|_| straight);
+        if (curve.is_some()
+            || (bevel && face.surface.as_ref().is_some_and(|s| ruled(s) || cone(s))))
+            && strip(face, curve, collision).is_some()
+        {
+            proven.insert(face.face.tshape_addr());
         }
     }
+    proven
 }
 
 /// A ruled face with two end chains running in U and two generators.
 /// Preserve every edge segment and replace only the interior triangles.
-fn strip(face: &MeshedFace, curve: Option<&HCurve>) -> Option<()> {
+fn strip(face: &MeshedFace, curve: Option<&HCurve>, collision: bool) -> Option<()> {
     let sides = face.lines_of_edges();
     let mut mesh = face.mesh.write();
-    if !mesh.has_uv_nodes() || sides.len() < 4 || mesh.triangles.len() <= sides.len() {
+    if !mesh.has_uv_nodes()
+        || sides.len() < 4
+        || (mesh.triangles.len() <= sides.len()
+            && !(collision && face.surface.as_ref().is_some_and(cone)))
+    {
         return None;
     }
     let mut ids: Vec<_> = sides.iter().flat_map(|&(a, b)| [a, b]).collect();
@@ -190,7 +254,7 @@ fn strip(face: &MeshedFace, curve: Option<&HCurve>) -> Option<()> {
         }
         triangles.push([a, third, b]);
     }
-    if let Surface::Cone(cone) = &**untrimmed(face.surface.as_ref()?) {
+    let bound = if let Surface::Cone(cone) = &**untrimmed(face.surface.as_ref()?) {
         // For constant V at both ends, equally spaced or not, each
         // pair of matched angles bounds a planar trapezoid between
         // two generators. The largest sagitta is at the wider end.
@@ -212,21 +276,18 @@ fn strip(face: &MeshedFace, curve: Option<&HCurve>) -> Option<()> {
             .array_windows()
             .map(|&[a, b]| u(b) - u(a))
             .fold(0.0, f64::max);
-        if turn > std::f64::consts::PI || miss > 1e-7 {
+        if turn <= std::f64::consts::PI && miss <= 1e-7 {
+            let rim = crate::mesh_bounds::outline(face, &mesh).ok()??;
+            let sag = crate::mesh_bounds::sagitta(radius, turn);
+            sag + miss + rim + crate::mesh_bounds::tolerance(face)
+        } else if collision {
+            let lo = u(low[0]).min(u(high[0]));
+            let hi = u(*low.last()?).max(u(*high.last()?));
+            crate::mesh_bounds::bevel::cone(face, &mesh, &triangles, lo, hi)?
+        } else {
             return None;
         }
-        let rim = crate::mesh_bounds::outline(face, &mesh).ok()??;
-        let sag = radius * (1.0 - (0.5 * turn).cos());
-        let off = sag + miss + rim + crate::mesh_bounds::tolerance(face);
-        if !off.is_finite() || off > super::COLLISION_LIMIT {
-            return None;
-        }
-        mesh.triangles = triangles;
-        mesh.deflection = off;
-        mesh.remove_normals();
-        return Some(());
-    }
-    if let Some(curve) = curve {
+    } else if let Some(curve) = curve {
         let surface = face.surface.as_ref()?;
         let mut miss = 0.0_f64;
         for row in [&*low, &*high] {
@@ -254,28 +315,45 @@ fn strip(face: &MeshedFace, curve: Option<&HCurve>) -> Option<()> {
             let aligned = params[0] == params[1] || params[1] == params[2];
             off = off.max(if aligned { error } else { 2.0 * error });
         }
-        if off + miss > super::COLLISION_LIMIT {
-            return None;
-        }
-        mesh.triangles = triangles;
-        mesh.deflection = off + miss;
-        mesh.remove_normals();
+        off + miss
+    } else if let Some(off) = collision
+        .then(|| flank(face, &mesh, &triangles))
+        .flatten()
+        .filter(|&off| off <= super::COLLISION_LIMIT)
+    {
+        off
     } else {
         let original = mesh.clone();
         mesh.triangles = triangles;
         mesh.remove_normals();
         drop(mesh);
-        let bound = super::hold(face, super::COLLISION_LIMIT).ok().flatten();
+        let flat = collision
+            .then(|| crate::mesh_bounds::flat(face).ok().flatten())
+            .flatten();
+        let bound = match flat {
+            Some(f) => Some(f.normal + f.inplane + crate::mesh_bounds::tolerance(face)),
+            None => super::hold(face, super::COLLISION_LIMIT).ok().flatten(),
+        };
         let mut mesh = face.mesh.write();
         match bound {
             Some(off)
                 if off <= super::COLLISION_LIMIT
                     && mesh.triangles.len() < original.triangles.len() =>
             {
-                mesh.deflection = off
+                mesh.deflection = off;
+                return Some(());
             }
-            _ => *mesh = original,
+            _ => {
+                *mesh = original;
+                return None;
+            }
         }
+    };
+    if !bound.is_finite() || bound > super::COLLISION_LIMIT {
+        return None;
     }
+    mesh.triangles = triangles;
+    mesh.deflection = bound;
+    mesh.remove_normals();
     Some(())
 }

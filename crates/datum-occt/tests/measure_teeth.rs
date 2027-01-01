@@ -105,3 +105,19 @@ fn extruded_teeth_use_strips_in_the_collision_mesh() {
         );
     }
 }
+
+#[test]
+fn the_differential_has_compact_bevel_strips() {
+    // Budget per pitch: 14 chords per flank and four on each land.
+    // Two triangles per chord on the wall and one on each end.
+    // The 6.2 mm bore fits 80 chords at 0.0025 mm sagitta.
+    let mut b = OcctBackend::new();
+    let gear = made(
+        &mut b,
+        "cut(bevel_gear(1mm, 18, 20deg, 4mm, 45deg, 0.1mm), cylinder(6.2mm, 12mm, datum_z()))",
+    );
+    let m = b.collision_mesh(gear).expect("closed bevel mesh");
+    let count = m.mesh.triangle_count();
+    assert!(count <= 4 * (18 * (2 * 14 + 2 * 4) + 80), "{count}");
+    assert!(m.mesh.deviation <= 0.005, "{}", m.mesh.deviation);
+}

@@ -4,6 +4,8 @@
 //! patch whose parameters run askew that is no distance between surface and triangles but one along the surface. What is
 //! here comes from the geometry alone, both ways: from every point of the face to its triangles and back.
 
+pub(crate) mod bevel;
+
 use occt_brepadaptor::BRepAdaptorCurve;
 use occt_convert::geom_convert::curve_to_bspline_curve;
 use occt_convert::ParameterisationType;
@@ -125,6 +127,10 @@ fn lines(
 ///
 /// Over each chord the points of the curve are matched with those of the chord one by one.
 pub(crate) fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<f64>> {
+    outline_for(face, mesh, false)
+}
+
+fn outline_for(face: &MeshedFace, mesh: &Triangulation, conics: bool) -> Answer<Option<f64>> {
     let mut worst = 0.0_f64;
     for (edge, line) in lines(face) {
         work::tick();
@@ -137,7 +143,12 @@ pub(crate) fn outline(face: &MeshedFace, mesh: &Triangulation) -> Answer<Option<
             .iter()
             .map(|&n| mesh.nodes[n - 1].xyz())
             .collect();
-        let Some(off) = off_the_chords(&curve, &from_end_to_end(&line, first, last), &corners)?
+        let Some(off) = chords(
+            &curve,
+            &from_end_to_end(&line, first, last),
+            &corners,
+            conics,
+        )?
         else {
             return Ok(None);
         };
@@ -160,12 +171,21 @@ fn from_end_to_end(line: &PolygonOnTriangulation, first: f64, last: f64) -> Vec<
     out
 }
 
+/// Maximum deviation from a chord subtending `turn` radians (at most π).
+pub(crate) fn sagitta(radius: f64, turn: f64) -> f64 {
+    radius * (1.0 - (0.5 * turn).cos())
+}
+
 /// How far `curve` is from the line of `corners`, which it passes at `places`.
 pub(crate) fn off_the_chords(
     curve: &HCurve,
     places: &[f64],
     corners: &[XYZ],
 ) -> Answer<Option<f64>> {
+    chords(curve, places, corners, false)
+}
+
+fn chords(curve: &HCurve, places: &[f64], corners: &[XYZ], conics: bool) -> Answer<Option<f64>> {
     let mut curve = curve;
     while let Curve::Trimmed(t) = &**curve {
         work::tick();
@@ -182,9 +202,25 @@ pub(crate) fn off_the_chords(
             if turns.iter().any(|&turn| turn >= std::f64::consts::PI) {
                 return Ok(None);
             }
-            let sagitta = |turn: &f64| c.radius() * (1.0 - (0.5 * turn).cos());
-            turns.iter().map(sagitta).collect()
+            turns
+                .into_iter()
+                .map(|turn| sagitta(c.radius(), turn))
+                .collect()
         }
+        // A conical tip cut across its axis. Linear interpolation
+        // misses by at most max |C''| times the squared step over 8.
+        Curve::Hyperbola(c) if conics => places
+            .windows(2)
+            .map(|p| {
+                let t = p[0].abs().max(p[1].abs());
+                let d2 = (c.major_radius() * t.cosh()).hypot(c.minor_radius() * t.sinh());
+                (p[1] - p[0]).powi(2) * d2 / 8.0
+            })
+            .collect(),
+        Curve::Ellipse(c) if conics => places
+            .windows(2)
+            .map(|p| (p[1] - p[0]).powi(2) * c.major_radius() / 8.0)
+            .collect(),
         Curve::BSpline(_) | Curve::Bezier(_) => {
             let spline = curve_to_bspline_curve(curve, ParameterisationType::TgtThetaOver2)?;
             if spline.is_rational() || spline.is_periodic() {
