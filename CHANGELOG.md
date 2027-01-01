@@ -4,7 +4,32 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.52.0.0] - 2026-12-31
+## [0.56.0.0] - 2027-01-01
+
+### Added
+
+- `Face` can be written as the type of a parameter, a result, a struct field and a list element, so you can pass located interfaces to your own functions.
+- `import "std/links";` gives `links::hinge_pin`. The module is part of the program; a `std/links` of your own project comes first.
+- `datum help std/links` prints the helpers. `datum help` also answers for mechanisms that have no builtin, such as cam, belt, leadscrew or scissor lift.
+- The Python `AssemblyReport` has `joints`, `bodies`, `motions`, `held` and `poses(n)`, with the same records as `datum assembly --json`.
+
+### Fixed
+
+- A file in an imported folder that points outside the project is refused with `E0389` before it is read.
+- In Python, the assembly checks and `datum assembly` check the same single parts of a moved group.
+
+## [0.55.0.0] - 2027-01-01
+
+### Added
+
+- An `obligation` can calculate with several measurements of clearance, interference, volume, mass and weight,
+  for example `volume(a) / volume(b) >= 1.5`. Each measurement keeps its own error band, and `--json` lists them
+  with the bounds of the result.
+- `always(…)` asks a requirement over the whole motion, also against fixed `reference(…)` walls outside the
+  machine. The report says whether the gap is proven or only tested at the positions, and names the combinations
+  of drives that were not covered.
+
+## [0.54.0.0] - 2027-01-01
 
 ### Added
 
@@ -16,11 +41,71 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `datum assembly` still searches by default. After an order it found, it prints a `steps: [...]` line you can paste. A function you wrote called `way` keeps its meaning.
 
+## [0.52.0.0] - 2026-12-31
+
+### Added
+
+- **Bevel gears.** `bevel_gear(module, teeth, pressure_angle, width, cone_angle [, backlash])` is a gear with straight
+  teeth for shafts that meet, its cone's tip at the origin. `gear_drive` takes two of them: `datum check` compares apex,
+  cone distance, module, pressure angle, the two cone angles and the phase, and `datum assembly` looks at the finished
+  teeth, sweeps them and finds the mounting order. A stop counts only while the teeth hold each other with either gear
+  anywhere its shaft lets it slide: give both shafts stops on both sides, or the result is INDETERMINATE. New example `bevel_differential.datum`: an open differential of four gears.
+- Bevel gears need a contact ratio of at least 1 (spur pairs may lag a little below that, bevel gears are not shown to).
+
+### Changed
+
+- **Machines with gears are swept faster, with the same report.** Between two poses the motion check now uses how the
+  two gears roll, instead of the farthest corner of their boxes. A part that touches its stop is found on the collision
+  meshes first.
+
+## [0.51.0.0] - 2026-12-31
+
+### Added
+
+- **A rack on a plain rail.** `rack_drive` works with a straight rack beside a `rail`, or a `slide` that a second guide keeps from turning. Either part may
+  move: the pinion past the rack, or the rack past the pinion.
+- **A pinion can pull its rack, and one pinion can drive two.** Give the pinion's `pivot` a range and the rack's carriage follows it, on straight and bent
+  paths. One call per rack with the same pinion makes a parallel gripper: new example `rack_gripper.datum`. A follower's range limits how far the driver may
+  turn (`E0777`), and two racks on one carriage have to agree on its travel (`E0529`).
+- **Carriages tied by gears, and gears that slide along their shafts.** A `rail` or `slide` parallel to the shafts may carry a turning gear. The faces have to
+  overlap over the whole stroke, and a helical gear turns by what the slide adds.
+- **The teeth of a rack and its pinion are looked at on the finished parts.** `datum assembly` told a machine right whose pinion was turned smooth, or whose
+  rack had lost its teeth. Now the flanks that touch have to be there over the whole way, on straight and bent racks:
+  `PASS: rack ... the finished teeth hold each other over the whole way ...: contact ratio 1.20`, or `E0526` with the place where they let go. The outlines are
+  rolled past each other too: the report says how far tips touch before the flanks do, and `E0526` where the teeth go into each other or a tip comes on
+  something end on, with the distance or the `backlash` that is enough.
+
+### Changed
+
+- **Low tips pass where they work, for gears and racks.** A pair with a contact ratio below 1 was refused. datum now works out how much the driven part lags
+  while the edge of a tip pushes on: up to 0.02 modules pass and are told, more is `E0526`. A missing tooth stays an error. On crossed shafts the ratio has to
+  be 1 at least, as before.
+- **A pinion or gear has to be held where its pin and its guide let it get.** A stop counts only as long as the teeth hold each other with the part anywhere
+  along its pin and its carriage anywhere on its guide. A short bearing lets a gear beside it lean: play at its teeth is many times that of the bore. A pinion
+  on a carriage that nothing guides is INDETERMINATE.
+
+### Fixed
+
+- `rack_drive` is read in each assembly: a machine that is built twice is no error any more, two carriages may run on one rack, each with its own pinion, the
+  pinion may be glued to its shaft, and the order of the calls does not matter.
+- A pinion that can lift out of its rack is not held by a stop above it, which `datum assembly` told retained. The same for a gear that lifts out of its mate
+  on a short way (v0.49.0.0).
+- The play of a pin in its bore is measured close to the wall: a pin of 3 mm in a bore of 3.2 mm counted 0.5 mm of play to each side instead of 0.1 mm.
+- Two stages made from the same rack and gear, each with its own parts and `rack_drive`, are two machines.
+
 ## [0.50.1.0] - 2026-12-31
 
 ### Added
 
 - Experimental Python module.
+
+## [0.50.0.1] - 2026-12-31
+
+### Fixed
+
+- `swept_volume` with clearance can now follow more directions past the steep edges of a scan. The sweep keeps
+  tapered walls and closed folds, follows the trimmed side of a loose seam and draws a wall edge up to its
+  projected height. Some directions take longer and can now report a local repair (`W0967`).
 
 ## [0.50.0.0] - 2026-12-31
 

@@ -123,6 +123,32 @@ impl Table {
     pub fn at(&self, e: End) -> Option<usize> {
         self.of.get(e.number()).copied().flatten().map(|x| x.0)
     }
+
+    /// Signed height (left minus right, mm) of the open end of a wall that closes at a tip.
+    pub fn tip_height(&self, chain: usize, m: usize) -> Option<f64> {
+        let ends = |end| {
+            let at = |side| {
+                self.at(End {
+                    chain,
+                    m,
+                    side,
+                    end,
+                })
+            };
+            Some((at(0)?, at(1)?))
+        };
+        let (a, b) = ends(0)?;
+        let (c, d) = ends(1)?;
+        let (left, right) = match (a == b, c == d) {
+            (true, false) => (c, d),
+            (false, true) => (a, b),
+            _ => return None,
+        };
+        let (left, right) = (self.corners[left], self.corners[right]);
+        let h = left.p?.z() - right.p?.z();
+        (!is_one(h.abs(), left.off + right.off)).then_some(h)
+    }
+
     /// Where an end is, in space and on its face, if that is known.
     pub fn place(&self, e: End) -> Option<(Pnt, Pnt2d)> {
         let (corner, q) = self.of.get(e.number()).copied().flatten()?;
@@ -450,6 +476,43 @@ impl Sweep {
         is_together.then_some(t)
     }
 
+    /// Parameter of the shared vertex at this end of a near-upright border.
+    fn shared_end(&self, x: &Through, y: &Through, end: usize) -> Option<f64> {
+        let k = &self.curves[x.k];
+        if !x.is_own
+            || !y.is_own
+            || x.k == y.k
+            || x.g.is_some()
+            || y.g? != k.g[end]
+            || k.fold
+            || self.curves[y.k].fold
+            || x.p.distance(&y.p) <= NOTHING
+        {
+            return None;
+        }
+        let at = if end == 1 { k.tb } else { k.ta };
+        let xy = self.curve_xy(x.k, x.t);
+        if distance(xy, self.curve_xy(x.k, at)) > NOTHING
+            || self.curve_point(k, at).distance(&y.p) > NOTHING
+        {
+            return None;
+        }
+        let (mut a, last) = (x.t.min(at), x.t.max(at));
+        let first = k.base.partition_point(|&t| t <= a);
+        let cuts = k.base[first..].iter().copied().take_while(|&t| t < last);
+        for b in cuts.chain([last]) {
+            occt_parallel::ticks(4);
+            for i in 1..=4 {
+                let t = a + (b - a) * (f64::from(i) / 4.0);
+                if distance(xy, self.curve_xy(x.k, t)) > NOTHING {
+                    return None;
+                }
+            }
+            a = b;
+        }
+        Some(at)
+    }
+
     /// Moves the corners where two curves of one face pass to where these meet. Whether there was one to move.
     fn move_to_meetings(&mut self) -> bool {
         let mut to: BTreeMap<usize, BTreeMap<usize, f64>> = BTreeMap::new(); // corner of the map, curve
@@ -472,7 +535,11 @@ impl Sweep {
         let found = each(turns.len(), |i| {
             let [here, there] = turns[i];
             let (a, b) = (self.curve_through(here)?, self.curve_through(there)?);
-            let t = self.real_meeting(&a, &b)?;
+            let t = self
+                .shared_end(&a, &b, here.end)
+                .map(|t| [t, b.t])
+                .or_else(|| self.shared_end(&b, &a, there.end).map(|t| [a.t, t]))
+                .or_else(|| self.real_meeting(&a, &b))?;
             // The borders go on to there, not back over themselves: at the other end of a narrow region they do not meet.
             let goes_on = |e: End, x: &Through, t: f64| {
                 let along = if e.end == 1 { t - x.t } else { x.t - t };
@@ -855,6 +922,309 @@ mod tests {
         s
     }
 
+    fn tapered_wall(w: f64, h: f64) -> Sweep {
+        let plane = |z: f64| {
+            let axis = Ax3::new(
+                Pnt::new(0.0, 0.0, z),
+                Dir::new(z, 0.0, w).unwrap(),
+                Dir::new(w, 0.0, -z).unwrap(),
+            )
+            .unwrap();
+            let mut s = patch(Plane::new(axis).into(), [-1.0, 1.0, -1.0, 1.0], false);
+            s.sign = -1.0;
+            s.uv = vec![
+                Pnt2d::new(-1.0, -1.0),
+                Pnt2d::new(1.0, -1.0),
+                Pnt2d::new(0.0, 1.0),
+            ];
+            s.p = s.uv.iter().map(|&q| s.at(q)).collect();
+            s.t0 = vec![[0, 1, 2]];
+            s.g = vec![s.normal_z(0.0, 0.0); 3];
+            s.sn = vec![-1; 3];
+            s
+        };
+        let corner = |node, z, off| Corner {
+            p: Some(Pnt::new(if node == 0 { 0.0 } else { w }, 0.0, z)),
+            off,
+            m: 0,
+            node,
+        };
+        let table = Table {
+            corners: vec![
+                corner(0, 0.0, 1e-6),
+                corner(0, h, 1e-6),
+                corner(1, 0.0, 0.03),
+            ],
+            of: vec![
+                Some((0, None)),
+                Some((2, None)),
+                Some((1, None)),
+                Some((2, None)),
+            ],
+            beside: vec![None; 4],
+        };
+        let line = Line::from_pnt_dir(gp::ORIGIN, gp::DX);
+        let mut s = Sweep {
+            faces: vec![plane(0.0), plane(h)],
+            own_faces: 2,
+            curves: vec![Curve {
+                c: Some(Arc::new(line.into())),
+                tb: w,
+                ..Curve::default()
+            }],
+            chains: vec![Chain {
+                kind: Kind::Wall,
+                inside_left: true,
+                tb: w,
+                vb: 1,
+                e: [[seen(0), seen(1)], [Seen::default(); 2]],
+                ..Chain::default()
+            }],
+            life: vec![Life::Alive],
+            merged_into: vec![0, 1],
+            table,
+            ..Sweep::default()
+        };
+        s.make_locator();
+        s
+    }
+
+    #[test]
+    fn a_resolved_open_end_keeps_the_wall_despite_the_loose_tip() -> super::super::Step {
+        let mut s = tapered_wall(0.01, 0.02);
+        s.geometry()?;
+        assert!(s.chains[0].lo.wrong.is_none() && s.chains[0].hi.wrong.is_none());
+        assert!(s.chains[0].flat.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_wall_whose_height_first_comes_from_its_drawn_end() -> super::super::Step {
+        let mut s = tapered_wall(0.01, 0.02);
+        s.table.corners[1].p = None;
+        s.geometry()?;
+        assert!(s.chains[0].flat.is_some());
+        s.take_drawn_corners();
+        assert!((s.table.tip_height(0, 0).unwrap() + 0.02).abs() < 1e-10);
+        s.geometry()?;
+        assert!(s.chains[0].flat.is_none());
+        assert!(s.chains[0].inside_left);
+        Ok(())
+    }
+
+    #[test]
+    fn a_projected_height_within_fit_still_needs_both_sources_of_error() -> super::super::Step {
+        let mut s = tapered_wall(0.01, 1.7e-6);
+        s.options.grown = true;
+        s.table.corners[0].off = 1e-7;
+        s.table.corners[1].off = 1e-7;
+        s.table.corners[2].off = 3e-6;
+        s.geometry()?;
+        let mut c = s.chains[0].clone();
+        assert!(s.without_height(0, &c).is_none());
+        c.hi.dev = 1.2e-6;
+        assert!(s.without_height(0, &c).is_some());
+        s.table.corners[2].off = 1e-8;
+        s.table.corners[0].off = 1e-8;
+        s.table.corners[1].off = 1e-8;
+        assert!(s.without_height(0, &c).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_tip_cannot_force_an_inverted_wall_over_its_entire_length() -> super::super::Step {
+        let mut s = tapered_wall(0.004, -0.002);
+        s.table.corners[1].p = Some(Pnt::new(0.0, 0.0, 0.06));
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+        assert!(c.flat.is_some() || c.lo.a.z() <= c.hi.a.z());
+        Ok(())
+    }
+
+    #[test]
+    fn two_grown_edges_crossing_within_the_fit_share_a_seam() -> super::super::Step {
+        use super::super::{fit::stretch, CurveSide};
+        let w = 0.004;
+        for h in [1.3e-5, 0.005] {
+            let mut s = tapered_wall(w, h);
+            s.options.grown = true;
+            s.table.corners[2].off = 1e-8;
+            s.chains[0].inside_left = false;
+            s.curves.clear();
+            for (face, z) in [0.0, h].into_iter().enumerate() {
+                let tb = w.hypot(z);
+                let line = Line::from_pnt_dir(Pnt::new(0.0, 0.0, z), Dir::new(w, 0.0, -z).unwrap());
+                let pc = stretch(Pnt2d::new(0.0, 0.0), Pnt2d::new(tb, 0.0), 0.0, tb)?;
+                s.curves.push(Curve {
+                    c: Some(Arc::new(line.into())),
+                    tb,
+                    s: vec![CurveSide {
+                        face,
+                        sgn: -1,
+                        pc: Some(pc),
+                        left: face == 0,
+                    }],
+                    ..Curve::default()
+                });
+                s.chains[0].e[0][face].o = Side {
+                    face: Some(face),
+                    k: Some(face),
+                    ks: 0,
+                };
+            }
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+            assert_eq!(c.flat.is_some(), h < 2e-5, "height {h}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_low_wall_keeps_the_order_measured_at_its_open_end() -> super::super::Step {
+        let mut s = tapered_wall(0.04, 0.005);
+        s.chains[0].inside_left = false;
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.flat.is_none() && c.inside_left && c.lo.a.z() < c.hi.a.z());
+        Ok(())
+    }
+
+    fn crossing_wall(w: f64, h: f64, middle: f64) -> super::super::Step<Sweep> {
+        let mut s = tapered_wall(w, h);
+        let poles = [(0.0, h), (w / 2.0, middle), (w, 0.0)]
+            .into_iter()
+            .flat_map(|(x, z)| [-1.0, 1.0].map(|y| Pnt::new(x, y, z)))
+            .collect::<Vec<_>>();
+        let top = occt_geom::BSplineSurface::new(
+            &poles,
+            2,
+            &[0.0, w],
+            &[-1.0, 1.0],
+            &[3, 3],
+            &[2, 2],
+            2,
+            1,
+            false,
+            false,
+        )?;
+        let face = &mut s.faces[1];
+        face.s = Arc::new(top.into());
+        face.u0 = 0.0;
+        face.su0 = 0.0;
+        face.u1 = w;
+        face.su1 = w;
+        face.uv = vec![
+            Pnt2d::new(0.0, -1.0),
+            Pnt2d::new(w, -1.0),
+            Pnt2d::new(w, 1.0),
+            Pnt2d::new(0.0, 1.0),
+        ];
+        face.p = face.uv.iter().map(|&q| face.at(q)).collect();
+        face.t0 = vec![[0, 1, 2], [0, 2, 3]];
+        face.g = face
+            .uv
+            .iter()
+            .map(|q| face.normal_z(q.x(), q.y()))
+            .collect();
+        face.sn = vec![-1; 4];
+        s.make_locator();
+        Ok(s)
+    }
+
+    #[test]
+    fn a_crossing_within_the_corner_error_can_be_a_seam_only_at_small_heights() -> super::super::Step
+    {
+        for (middle, flat) in [(0.0002, true), (0.002, false)] {
+            let mut s = crossing_wall(0.004, -4e-5, middle)?;
+            s.options.grown = true;
+            s.table.corners[2].off = 0.00086;
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+            assert!(c.split.is_some());
+            assert_eq!(c.flat.is_some(), flat);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_redrawn_crossing_keeps_the_seam_only_while_the_borders_still_cross() -> super::super::Step
+    {
+        for crosses in [true, false] {
+            let mut s = if crosses {
+                crossing_wall(0.004, -1e-5, 0.01)?
+            } else {
+                tapered_wall(0.004, 0.01)
+            };
+            let c = &mut s.chains[0];
+            c.drawn = Some((c.ta, c.tb));
+            c.flat = Some(c.e[0].map(|e| e.o));
+            c.split = Some(c.tb);
+            s.geometry()?;
+            let c = &s.chains[0];
+            assert_eq!(c.split.is_some(), crosses);
+            assert_eq!(c.flat.is_some(), crosses);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_crossing_near_the_open_end_keeps_the_order_in_the_middle() -> super::super::Step {
+        let mut s = crossing_wall(0.04, -1e-5, 0.01)?;
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.lo.wrong.is_none() && c.hi.wrong.is_none());
+        assert!(c.inside_left && c.flat.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_projected_border_remains_on_its_sheet_until_the_corners_are_known() -> super::super::Step {
+        use super::super::{fit::stretch, CurveSide};
+        let (w, h) = (2e-6, 0.02);
+        let mut s = tapered_wall(w, h);
+        let side = |face, from, to| -> super::super::Step<CurveSide> {
+            let at = |u| Pnt2d::new(u, 0.0);
+            Ok(CurveSide {
+                face,
+                sgn: -1,
+                left: face == 0,
+                pc: Some(stretch(at(from), at(to), 0.0, w)?),
+            })
+        };
+        s.curves[0].s = vec![side(0, 0.0, w)?, side(1, h - w, w.hypot(h))?];
+        s.table.corners[1].p = None;
+        s.table.corners[2].off = 1e-6;
+        s.chains[0].e[0][0].o = Side {
+            face: Some(0),
+            k: Some(0),
+            ks: 0,
+        };
+        s.geometry()?;
+        assert!(s.chains[0].lo.wrong.is_none() && s.chains[0].hi.wrong.is_none());
+        s.take_drawn_corners();
+        assert!(s.table.tip_height(0, 0).is_some());
+        s.geometry()?;
+        let c = &s.chains[0];
+        assert!(c.flat.is_none() && c.e[0][1].o.k.is_none());
+        assert!((c.hi.c.as_ref().unwrap().d0(c.hi.t0)?.z() - h).abs() < 1e-7);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wall_can_be_narrower_than_its_tip_is_loose() {
+        let mut table = tapered_wall(0.01, 0.02).table;
+        assert_eq!(table.tip_height(0, 0), Some(-0.02));
+        table.of.swap(0, 2);
+        assert_eq!(table.tip_height(0, 0), Some(0.02));
+        table.corners[1].off = 0.02;
+        assert_eq!(table.tip_height(0, 0), None);
+        table.corners[1].p = None;
+        assert_eq!(table.tip_height(0, 0), None);
+    }
+
     #[test]
     fn what_ends_round_one_region_or_on_one_edge_is_one_corner() {
         let corners = |s: &Sweep| s.ends_together().ends.len();
@@ -903,6 +1273,44 @@ mod tests {
         assert_eq!(s.real_meeting(&b, &a), Some([0.500002; 2]));
         let end = at(0.500001, Some(7), false);
         assert_eq!(s.real_meeting(&end, &b), Some([0.500001; 2]));
+    }
+
+    #[test]
+    fn only_a_shared_vertex_can_close_the_last_stretch_of_a_steep_edge() {
+        let line = Line::from_pnt_dir(gp::ORIGIN, Dir::new(0.01, 0.0, 1.0).unwrap());
+        let s = Sweep {
+            curves: vec![
+                Curve {
+                    c: Some(std::sync::Arc::new(line.into())),
+                    tb: 1.0,
+                    g: [1, 2],
+                    ..Curve::default()
+                },
+                Curve::default(),
+            ],
+            ..Sweep::default()
+        };
+        let a = Through {
+            k: 0,
+            ks: 0,
+            t: 1.0 - 1e-5,
+            p: s.curve_point(&s.curves[0], 1.0 - 1e-5),
+            g: None,
+            is_own: true,
+            is_held: false,
+            read_off: 0.0,
+        };
+        let b = Through {
+            k: 1,
+            t: 0.0,
+            p: s.curve_point(&s.curves[0], 1.0),
+            g: Some(2),
+            ..a
+        };
+        assert_eq!(s.shared_end(&a, &b, 1), Some(1.0));
+        assert_eq!(s.shared_end(&a, &Through { g: Some(3), ..b }, 1), None);
+        assert_eq!(s.shared_end(&Through { t: 0.9, ..a }, &b, 1), None);
+        assert_eq!(s.shared_end(&Through { is_own: false, ..a }, &b, 1), None);
     }
 
     #[test]
@@ -1104,5 +1512,44 @@ mod tests {
             assert!(Analyzer::new(&swept, true)?.is_valid_shape()?, "{off:e}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn a_hidden_arc_is_not_an_upright_border() {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let axis = occt_gp::Ax2::new(gp::ORIGIN, gp::DY, gp::DZ).unwrap();
+        let circle = occt_geom::Circle::new(axis, 1.0).unwrap();
+        let line = Line::from_pnt_dir(Pnt::new(-1.0, 0.0, 0.0), Dir::new(1.0, 0.0, -1.0).unwrap());
+        let mut s = two(Kind::Wall);
+        s.curves = vec![
+            Curve {
+                c: Some(Arc::new(circle.into())),
+                ta: -FRAC_PI_2,
+                tb: PI,
+                g: [1, 2],
+                ..Curve::default()
+            },
+            Curve {
+                c: Some(Arc::new(line.into())),
+                ta: 0.0,
+                tb: 2.0_f64.sqrt(),
+                g: [1, 2],
+                ..Curve::default()
+            },
+        ];
+        s.node_xy = vec![[-1.0, 0.0], [0.0, 0.0]];
+        s.chains[0].ta = -FRAC_PI_2;
+        s.chains[0].tb = 0.0;
+        s.chains[0].e[0][0].o.k = Some(0);
+        s.chains[1].curve = 1;
+        s.chains[1].tb = 2.0_f64.sqrt();
+        s.chains[1].e[0][1].o.k = Some(1);
+        assert!(distance(s.curve_xy(0, 0.0), s.curve_xy(0, PI)) < 1e-12);
+        assert!(distance(s.curve_xy(0, 0.0), s.curve_xy(0, FRAC_PI_2)) > 0.99999);
+        s.move_to_meetings();
+        assert_eq!(
+            s.chains[0].tb, 0.0,
+            "arc extends 1 mm outside projected border"
+        );
     }
 }

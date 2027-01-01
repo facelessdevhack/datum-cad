@@ -76,6 +76,16 @@ impl Pair {
         teeth.contact_ratio.expect("a contact ratio")
     }
 
+    /// It passes: how far (mm) it says that the driven gear lags where the edges of the tips push on (0: nothing is said).
+    fn lag(&self) -> f64 {
+        let teeth = self.teeth();
+        assert_eq!(teeth.status, Status::Pass, "{}", teeth.detail);
+        let told = teeth.detail.split("the driven gear lags up to ").nth(1);
+        told.map_or(0.0, |t| {
+            t.split("mm").next().expect("mm").parse().expect("a number")
+        })
+    }
+
     fn fails(&self, says: &[&str]) -> String {
         let teeth = self.teeth();
         assert_eq!(teeth.status, Status::Fail, "{}", teeth.detail);
@@ -161,9 +171,11 @@ fn tooth_down(angle: f64, r: f64) -> String {
     )
 }
 
-// Value: protects=tips turned down on purpose pass as long as the real teeth hold each other, and no further;
-// fails_when=the drawn tips are asked, or a turned tip is refused as such; why_new=the contact ratio was that of the
-// drawn gears; seam=MotionReport::teeth
+// Value: protects=tips turned down on purpose pass as long as the real teeth hold each other, with their edges up to a lag of
+// 0.02 modules, and no further; fails_when=the drawn tips are asked, or a turned tip is refused as such; why_new=the contact
+// ratio was that of the drawn gears; seam=MotionReport::teeth
+// Expected: the book for a ratio of 1; `lag.py` (outlines, by trying) for the lag, with the axes 0.004 mm farther: 0.0102 mm
+// with tips at 10.1 mm, 0.0182 at 10.01, 0.022 at 9.975. In the kernel (`kernel_lag.py`) within 0.0007 mm of it.
 #[test]
 fn turned_down_tips_pass_while_the_teeth_hold_and_not_below() {
     let distance = PLAIN.1;
@@ -175,9 +187,13 @@ fn turned_down_tips_pass_while_the_teeth_hold_and_not_below() {
         assert!((got - want).abs() < 0.01, "{got}, by the book {want}");
         // A pivot may stand 0.004 mm beside the axis of its gear: that alone asks for tips 0.0046 mm higher.
         let least = tip_for(1.0, 0.004);
-        of().with(side, &turned_down(least + 0.002)).passes();
-        of().with(side, &turned_down(least - 0.002))
-            .fails(&["let go of each other"]);
+        assert_eq!(of().with(side, &turned_down(least + 0.002)).lag(), 0.0);
+        assert_eq!(of().with(side, &turned_down(least - 0.002)).lag(), 0.001);
+        let low = of().with(side, &turned_down(10.1)).lag();
+        assert!((low - 0.0102).abs() < 0.001, "{low}");
+        of().with(side, &turned_down(10.01)).passes();
+        of().with(side, &turned_down(9.975))
+            .fails(&["let go of each other", "at most 0.020mm"]);
     }
 }
 
@@ -249,13 +265,14 @@ fn a_sector_gear_holds_as_far_as_its_teeth_go() {
 
 // Value: protects=the stretches of the pairs have to meet, not their average; fails_when=the ratio of the finished gears
 // is all that is asked; why_new=new; seam=GearDrive::hold
+// Expected: the pairs by hand; the lags by `lag.py`: 0.0044 mm with 0.3 of a pitch off both, 0.0305 mm with tips at 10.4 mm.
 #[test]
 fn a_tooth_turned_down_on_each_gear_leaves_a_gap_that_no_average_shows() {
     // Each loses 0.3 of a pitch at its tip: alone 1.16 pairs are left there. The first gear's tooth 0 pushes a tooth
     // half a pitch ahead of it; when it lets go, 0.3 too early, the next pair has to be there: the first gear's tooth
     // behind it and the second one's half a pitch back (which is its tooth 0), 0.3 too late.
     let short = tip_for(by_the_book([20.0; 2], [11.0; 2], PLAIN.1) - 0.3, 0.0);
-    let of = |own: Option<f64>, other: Option<f64>| {
+    let both = |short: f64, own: Option<f64>, other: Option<f64>| {
         let mut pair = Pair::new(PLAIN.0, PLAIN.1).over(-9.0, 9.0);
         for (side, angle) in [(0, own), (1, other)] {
             if let Some(angle) = angle {
@@ -264,16 +281,25 @@ fn a_tooth_turned_down_on_each_gear_leaves_a_gap_that_no_average_shows() {
         }
         pair
     };
-    of(Some(0.0), None).passes();
-    of(None, Some(0.0)).passes();
-    let why = of(Some(0.0), Some(0.0)).fails(&["over 0.1"]);
+    let of = |own, other| both(short, own, other);
+    let lags = |pair: Pair| {
+        let lag = pair.lag();
+        assert!((lag - 0.0044).abs() < 0.001, "{lag}");
+    };
+    assert_eq!(of(Some(0.0), None).lag(), 0.0);
+    assert_eq!(of(None, Some(0.0)).lag(), 0.0);
+    lags(of(Some(0.0), Some(0.0)));
+    // A little lower the edges do not bridge it any more, though either gear alone needs none.
+    assert_eq!(both(10.4, Some(0.0), None).lag(), 0.0);
+    assert_eq!(both(10.4, None, Some(0.0)).lag(), 0.0);
+    let why = both(10.4, Some(0.0), Some(0.0)).fails(&["over 0.4"]);
     assert!(
         why.contains("the tooth of the first gear at 0.00°"),
         "{why}"
     );
     // On the other flank it is the second gear's tooth ahead (one before its tooth 0), and never the one after that.
-    of(Some(0.0), Some(-18.0)).fails(&["over 0.1"]);
-    of(Some(0.0), Some(-36.0)).passes();
+    lags(of(Some(0.0), Some(-18.0)));
+    assert_eq!(of(Some(0.0), Some(-36.0)).lag(), 0.0);
     // The second gear upside down: its teeth count the other way round.
     let over = |angle: f64| {
         let down = tooth_down(angle, short).replace("return ", "let cut_down = ");
@@ -281,8 +307,8 @@ fn a_tooth_turned_down_on_each_gear_leaves_a_gap_that_no_average_shows() {
             format!("{down} return move(rotate(cut_down, 1, 0, 0, 180deg), 0mm, 0mm, 4mm);");
         of(Some(0.0), None).with(1, &turned)
     };
-    over(18.0).fails(&["over 0.1"]);
-    over(-18.0).passes();
+    lags(over(18.0));
+    assert_eq!(over(-18.0).lag(), 0.0);
 }
 
 // Value: protects=each flank of a tooth is asked for on its own side, also of a gear that lies upside down; fails_when=the
@@ -308,10 +334,11 @@ fn a_flank_counts_on_the_side_where_it_is_pushed() {
             .with(1, &second)
     };
     let (above, below) = (0.0, -1.5);
-    halved(above, false).fails(&["over 0.1"]);
-    halved(below, false).passes();
-    halved(below, true).fails(&["over 0.1"]);
-    halved(above, true).passes();
+    // (Where both let go the edges push on, with 0.0044 mm of lag as above.)
+    assert!(halved(above, false).lag() > 0.003);
+    assert_eq!(halved(below, false).lag(), 0.0);
+    assert!(halved(below, true).lag() > 0.003);
+    assert_eq!(halved(above, true).lag(), 0.0);
 }
 
 #[test]
@@ -445,4 +472,43 @@ fn tips_that_touch_first_are_told_and_with_their_edges_cut_off_are_not() {
     pair.then[1] = edges;
     pair.passes();
     assert!(!pair.teeth().detail.contains("Tips touch"));
+}
+
+// Value: protects=a gear that lags turns the pairs behind it that much farther, and the teeth for that are asked for; fails_when=
+// the way of the next pair is that of whole teeth; why_new=low tips pass now; seam=meshing::check
+// Expected by hand: up to 0.02 mm on a working radius of 10.05 mm is 0.114 degrees either way.
+#[test]
+fn what_lags_turns_the_next_gears_farther() {
+    let way = |tip: f64| {
+        let pair = Pair::new(PLAIN.0, PLAIN.1).with(0, &turned_down(tip));
+        let third = "let c = move(cut(spur_gear(1mm, 20, 20deg, 4mm), move(cylinder(5.6mm, 20mm, z), 0mm, 0mm, -5mm)), 40.2mm, 0mm, 0mm);\n    \
+             let pin_c = move(cylinder(5mm, 10mm, z), 40.2mm, 0mm, 0mm);\n    \
+             pivot(provide(plate.c, Seat { d: 5mm }, pin_c), provide(c.bore, Seat { d: 5.6mm }, pin_c));\n    \
+             gear_drive(a, b);\n    gear_drive(b, c);\n    emit assembly(plate, a, b, c);";
+        let plate = "move(cylinder(5mm, 12mm, z), 40.2mm, 0mm, -2mm), move(cylinder(5mm, 12mm, z), 0mm, 0mm, -2mm)";
+        let source = pair
+            .source()
+            .replace("gear_drive(a, b);\n    emit assembly(plate, a, b);", third)
+            .replacen("move(cylinder(5mm, 12mm, z), 0mm, 0mm, -2mm)", plate, 1);
+        let result = compile(&source);
+        assert!(result.accepted(), "{:#?}\n{source}", result.diagnostics);
+        let design = result.design.expect("a design");
+        let graph = datum_core::assembly::build_graph(&design);
+        let mut backend = OcctBackend::new();
+        let report = datum_core::motion_check::check_motion(&design, &graph, &mut backend);
+        let [first, second] = &report.teeth[..] else {
+            panic!("two gear drives: {:?}", report.teeth);
+        };
+        assert_eq!(first.detail.contains("lags up to"), tip < 10.5);
+        assert_eq!(second.status, Status::Pass, "{}", second.detail);
+        let ends = second.detail.split("over the whole way (").nth(1);
+        let ends = ends.and_then(|e| e.split(" of the first").next());
+        let ends = ends.expect("a way").split(" to ");
+        let ends = ends.map(|e| e.trim_end_matches('°').parse::<f64>().expect("degrees"));
+        ends.collect::<Vec<_>>()
+    };
+    let (whole, low) = (way(10.9), way(10.1));
+    let farther = [whole[0] - low[0], low[1] - whole[1]];
+    let near = farther.iter().all(|f| (f - 0.114).abs() < 0.011);
+    assert!(near, "{whole:?}, {low:?}");
 }

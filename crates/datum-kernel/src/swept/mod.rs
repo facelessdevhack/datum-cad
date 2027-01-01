@@ -732,8 +732,8 @@ pub(super) struct Chain {
     pub lo: Fitted,
     pub hi: Fitted,
     pub w: Wall,
-    /// A wall that turned out to have no height.
-    pub flat: bool,
+    /// Sides of the shared edge if this wall has no height after both borders are drawn.
+    pub flat: Option<[Side; 2]>,
     /// Where a wall's two borders cross.
     pub split: Option<f64>,
     /// Between which parameters its curves were drawn, once they are.

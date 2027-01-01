@@ -88,6 +88,18 @@ Pass the **directory** to the CLI: `datum check gear_pair`. Imports are sandboxe
 the project root: an absolute path, a `..` escape, or a symlink out is `E0389`; an
 import cycle is `E0387`.
 
+To turn a hub on a pin, put `import "std/links";` at the top of the file. Pass the
+two located interfaces from `provide(...)` to `links::hinge_pin(axle, hub, -30deg, 30deg);`.
+It calls `pivot` with those limits. The program carries the module with it. A local
+`std/` beside the importing file takes precedence, even if it lacks `links`.
+Read the bundled source with `datum help std/links` or just the helper with
+`datum help links::hinge_pin`.
+
+If you know the mechanism by another name, try `datum help pin slot` or
+`datum help "pin slot"`. Both give the same suggestions. `datum help slot` explains
+the joint first and then how to round the slot. An unfamiliar word gives nearby
+names and points to `datum help mechanisms` for the joint guide.
+
 **Sharing helpers between single-file deliverables.** A single file is a module too:
 `import "common.datum";` binds the alias `common`. Keep the shared builders in one file
 (mark them `pub`) and import it from each deliverable:
@@ -367,14 +379,18 @@ pub fn maschine(
 ## 3. The type system (what is assignable to what)
 
 Types you can write as an annotation: `Length`, `Angle`, `Count`, `Dimensionless`,
-`Bool`, `Solid`, `Part`, `Axis`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
+`Bool`, `Solid`, `Part`, `Axis`, `Face`, `Profile`, `Path`, `Surface`, `FitClass`, `StandardPart`, `Material`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, any declared
 **struct name** (an imported module's `pub struct` as `alias::Name`, e.g. `lib::Seat`), plus
 list `[T]` and tuple `(T, U, …)` forms. A struct value is also a RECORD: read its fields with
 `s.field` (typed as declared; an undeclared field is `E0121`), so shared configuration can be
-one `pub struct` + one constructor instead of a `pub fn` per value. `Face`, `Target` (process)
+one `pub struct` + one constructor instead of a `pub fn` per value. `FaceSet`, `EdgeSet`, `Target` (process)
 and `ProcessSettings` (`fdm { … }`) exist but are **not** writable annotations — they only
 arise from expressions.
+
+Pass the result of `provide(...)` to a helper as a `Face`. For example,
+`fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }` takes two located interfaces.
+The same types work in a `pub fn`, in struct fields and in results such as `[Face]` or `(Face, Face)`.
 
 Where a value of type `S` is usable where `E` is expected:
 
@@ -497,6 +513,7 @@ parameters require `mm`-dimensioned values; `Angle` parameters require `deg`/`ra
 | `helical_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, helix_angle: Angle[, backlash: Length])` | `Solid` | `helical_gear(2.0mm, 17, 20deg, 6.0mm, 15deg)`; `backlash` as in `spur_gear` |
 | `ring_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, outer_d: Length[, helix_angle: Angle[, backlash: Length]])` | `Solid` | `ring_gear(1.0mm, 60, 20deg, 6.0mm, 72.0mm)` — an internal gear, a space between two teeth on `+X`; a planet stands in it at `center_distance(ring, planet)` along `+X` without being turned, a helical one with the same `helix_angle` |
 | `worm(module: Length, starts: Count, pressure_angle: Angle, length: Length, lead_angle: Angle[, backlash: Length])` | `Solid` | `worm(1.0mm, 1, 20deg, 16.0mm, 5deg)` — the screw of a worm drive; its wheel is `helical_gear(1.0mm, 40, 20deg, 8.0mm, 5deg)`, the same numbers in both, on a shaft at 90° at `center_distance(screw, wheel)` |
+| `bevel_gear(module: Length, teeth: Count, pressure_angle: Angle, width: Length, cone_angle: Angle[, backlash: Length])` | `Solid` | `bevel_gear(2.0mm, 14, 20deg, 8.0mm, atan2(14mm, 28mm))` — straight teeth on a cone whose tip is the origin; its mate on a shaft at 90° is `rotate(rotate(bevel_gear(2.0mm, 28, 20deg, 8.0mm, atan2(28mm, 14mm)), 0, 0, 1, 180deg / 28), 0, 1, 0, 90deg)` |
 | `union(a: Solid, …)` (variadic, min 1) | `Solid` | `union(a, b)` — **compound** of separable solids (many bodies, exported as many solids — not welded) |
 | `fuse(a: Solid, b: Solid, …)` (variadic, min 2) | `Solid` | `fuse(shaft, lug, head)` — the **explicit variadic weld**: fold 2+ overlapping solids into ONE connected body (one solid); degenerate/empty → `E0480` |
 | `cut(base: Solid, tool: Solid)` | `Solid` | `cut(plate, move(cylinder(8.0mm, 10.0mm, datum_z()), 10.0mm, 10.0mm, 0mm))` — general **boolean difference** `base − tool`. Unlike `bore_hole` (coaxial `+Z` only), the `tool` may be `move`d/`rotate`d, so it carves **off-center** holes, slots, and recesses anywhere. Result has **<** the base's volume (it must remove material). A `tool` that fully **contains** the base (empty result) → `E0467`; a `tool` that **misses** the base (no-op) → `E0468` |
@@ -588,6 +605,28 @@ A `StandardPart` exposes named nominal dimensions via field access, each a `Leng
 | `joint(socket: Solid, tail: Solid)` over a `dovetail_joint(neck, depth, height [, angle [, hold [, fit]]])` | a DOVETAIL: a split part's tail slid down into its socket onto a 45° stop; a screw / bolt must hold the slide back out (idiom 6.16) | `joint(move(d.socket, 0mm, 15mm, 0mm), move(d.tail, 0mm, 15mm, 0mm));` |
 | `joint(socket: Solid, tail: Solid)` over a `lap_dovetail(neck, depth, height [, angle [, hold [, fit]]] [, supported])` | a STACKED LAP's dovetail: a plain tail (no ledge, no fillet) in one layer of the lap, its socket a pocket whose floor is the lap plane; screws through both layers hold the lift (idiom 6.16) | `joint(move(d.socket, 12mm, 0mm, 5mm), move(d.tail, 12mm, 0mm, 5mm));` |
 | `ride(track: Solid, path: Path, links: [Solid], phase: Length [, t: Tensioner])` | a CLOSED chain of jointed links riding a closed track path, the loop closed by a `tensioner(points, (x, y, z), lo, hi [, idler])` (idiom 6.12) | `ride(track, path, [a0, b1, a2, b3], 0mm, slide);` |
+
+**Calculating with measurements.** Compare a ratio, a difference or a sum with another expression.
+Here the two boxes hold 4000 and 2000 mm³. Their ratio is 2, so `datum verify` passes.
+
+```datum
+fn main() {
+    process fdm;
+    let a = box(20mm, 20mm, 10mm);
+    let b = move(box(10mm, 20mm, 10mm), 22mm, 0mm, 0mm);
+    obligation(volume(a) / volume(b) >= 1.5, fdm);
+    emit union(a, b);
+}
+```
+
+Name each shape. Combine `clearance`, `interference`, `volume`, `mass` and `weight` with `+ - * /`.
+Both sides must agree in units. A limit inside the error band or a divisor that could be zero
+leaves the result INDETERMINATE (LANGUAGE.md §9.7).
+
+For a moving assembly, put `always` around the comparison, as in
+`obligation(always(clearance(table, lamp) >= 1mm), fdm);`. A single minimum gap can be proven
+between samples. A calculation such as `always(clearance(a, b) + clearance(b, c) <= 5mm)` is
+tested at the samples. Read the TESTED lines for any combinations of drives left open.
 
 Notes:
 - `bayonet(a, b, angle)` seats the mated part coaxially and turns it by `angle` to lock. The twist
@@ -952,7 +991,8 @@ in one piece it has no way in.
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
 | `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
 | `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
-| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range |
+| `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range; tips turned down too far: leave them higher |
+| PASS, `between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.004mm there` | works, a little unevenly. For an even drive higher tips or less distance |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
 | `E0527 … no turn of it fits both` | the planet stands at a wrong place: carry it round by one of the two angles that are named |
 | `E0529 … lock each other` | outer gears in a closed ring need an even number; or a gear stands still that should have a `pivot` |
@@ -1043,6 +1083,37 @@ PASS: gears `screw` / `wheel` — the finished teeth hold each other over the wh
 | `E0526 … its drawn flank is there from …` | the worm is too short there, or threads or teeth were cut off: the message has the tooth, the radius and the height |
 | `E0527 … Turn the second gear by …` | that `rotate`, before the gear is moved to its place |
 | `no way found for …` | neither the worm nor the wheel has a way in: open one bearing |
+
+### 6.3c Straight bevel gears on shafts that meet
+
+Place the tips of the two pitch cones at the shaft intersection. That point is the origin of each
+`bevel_gear`. For a right angle and 14 teeth driving 28, give the pinion `atan2(14mm, 28mm)`
+and the wheel `atan2(28mm, 14mm)`. Two 45° cones would put their large ends at different distances
+from the origin. Use the same module and pressure angle on both.
+
+With the pinion on +Z and its tooth on +X, turn the wheel by `180deg / 28` about its own Z, then
+by 90° about Y. An odd tooth count on the wheel already puts a gap on its −X. Put each gear on
+a `pivot` about its shaft and call `gear_drive(pinion, placed)` with the placed solids. The wheel
+turns back half a turn for each turn of the pinion.
+
+Leave play in the teeth at the large end. For example, 0.1 mm of backlash on each of two
+18-tooth gears gives 0.2 mm of play there. The gap across one flank is half the play times
+the cosine of the pressure angle, and shrinks toward the apex. Keep the shafts where the
+cones meet. Use a shoulder and a printed collar on each pin to stop the gear sliding off.
+Leave room to put the gears on before fitting the collars.
+
+Check the **end float**, the travel along a shaft between its stops. Sliding toward the mate
+takes up the play. For 18 teeth on 18, module 1 mm, faces 4 mm wide, 45° cones and a 20°
+pressure angle, the 0.2 mm above is gone at about 0.27 mm of inward travel on either shaft.
+The teeth then push the gear outward. In the other direction the flanks can lose contact.
+If the report gives two limits for outward travel, move both collars closer to their gears.
+Include the cage's own travel when a planet rides on it.
+
+[The differential](../examples/bevel_differential.datum) has two equal side gears on the half
+shafts. Two planets on the same cross pin mesh with both. Turn the cage once while holding
+one side still and the other makes two turns. In the cage's frame the sides turn equally far
+in opposite directions. Run `datum assembly examples/bevel_differential.datum --brief` to
+check the finished flanks, the swept motion, the stops and the mounting order.
 
 ### 6.4 A bolted two-plate assembly via connectors
 
@@ -1579,7 +1650,7 @@ carriage is stopped before it runs off either end of the path and captured in it
 way, and threads it in from an open end of the path when mounting. Its locator is a marker placed
 with `on_path` at the carriage's home `s` (in the track's coordinates), the carriage built there
 with `on_path` too. A pinion on the carriage that meshes a `rack_along` rack is a part on a free
-`pivot`, then `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
+`pivot`, and `rack_drive(rack, pinion)`: the travel turns it so it rolls on the rack, and its
 real teeth are checked against the rack's in the sweep. Put the home at a tooth station
 (`rolling_stations(path, (x, y, z), π·module, s0, s1)[k]`) and turn the gear half a tooth
 (`180° / teeth`) so a gap faces the rack (`E0527` names the turn when it does not); its centre
@@ -1604,7 +1675,8 @@ rack_drive(t.rack, pinion);
 ```
 
 **Printing a guide in sections.** Use one path for the full travel and give `rail_along` the
-part carrying the start of the guide. Clamp the guide sections together with rigid connectors
+part carrying the start of the guide. A rack on it is one `rack_along` over the whole travel, cut apart with
+`intersect` like the guide: `rack_drive` takes one rack, and reads the teeth of all the pieces. Clamp the guide sections together with rigid connectors
 such as `panel_mount`. Give the carriage two short pins spaced along the path so one still
 rides the first groove when the other enters the next. The guide must hold the carriage at every
 `s` it travels: an opening in the groove's walls that both pins fit into at once leaves the run-off

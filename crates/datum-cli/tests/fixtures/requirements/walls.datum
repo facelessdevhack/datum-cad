@@ -1,0 +1,28 @@
+struct Fit { d: Length }
+
+fn mark(z: Length) -> Solid {
+    return move(cylinder(1mm, 1mm, datum_z()), 0mm, 0mm, z);
+}
+
+fn bar(w: Length, h: Length, z: Length) -> Solid {
+    return move(box(w, w, h), -w / 2, -w / 2, z);
+}
+
+fn main() {
+    process fdm;
+    let base = fuse(bar(60mm, 5mm, 0mm), bar(12mm, 45mm, 5mm));
+    // The table has an arm that reaches to x = 42; the machine should stay in x = -30 .. 30.
+    let plate = fuse(bar(40mm, 12mm, 5mm), move(box(24mm, 8mm, 4mm), 18mm, -4mm, 5mm));
+    let table = cut(plate, bar(12.6mm, 14mm, 4mm));
+    let cap = bar(20mm, 4mm, 50mm);
+    let any = Fit { d: 1mm };
+    let guide = provide(base.guide, Fit { d: 12mm }, mark(5mm));
+    let hub = provide(table.hub, Fit { d: 12.6mm }, mark(5mm));
+    rail(guide, hub, 0mm, 33mm, 0mm);
+    glue(provide(base.top, any, mark(50mm)), provide(cap.under, any, mark(50mm)));
+    let inside = move(box(60mm, 60mm, 60mm), -30mm, -30mm, 0mm);
+    let outside = move(box(90mm, 90mm, 60mm), -45mm, -45mm, 0mm);
+    let walls = reference(cut(outside, inside));
+    obligation(always(clearance(table, walls) >= 0mm), fdm);
+    emit assembly(base, table, cap);
+}

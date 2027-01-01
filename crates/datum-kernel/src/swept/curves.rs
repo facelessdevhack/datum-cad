@@ -21,6 +21,9 @@ use super::{
 /// Halvings of a stretch of a curve to find the place where something changes on it.
 const HALVINGS: usize = 50;
 
+/// Minimum distance in space between successive fold guides, in mm.
+const FOLD_STEP: f64 = 1e-7;
+
 type TriangleSide = (usize, usize);
 
 /// Per side of a triangle that lies on a border where the face turns over: the use of the edge, and the place of the side
@@ -146,6 +149,14 @@ fn lines_through(next: &[Vec<usize>]) -> Vec<Vec<usize>> {
     lines
 }
 
+#[derive(Clone, Copy)]
+struct Turn {
+    uv: Pnt2d,
+    end: EndRef,
+    /// The normal changes sign on the segment or the place comes from its edge.
+    bracketed: bool,
+}
+
 /// A surface at a place of a fold.
 struct AtFold {
     /// The direction in space along which the surface stands upright and turns back. Seen along z it is a point.
@@ -217,6 +228,37 @@ impl Surf {
             q.set_y(between(q.y(), self.sv0, self.sv1));
         }
         (q, good && s.abs() < 0.9)
+    }
+
+    /// Keep both ends. Between bracketed turns, use the fold itself where the triangle signs
+    /// came from neighbouring normals and the segment does not contain a zero.
+    fn fold_guides(&self, line: &[usize], turns: &[Turn]) -> Vec<usize> {
+        let mut kept = Vec::with_capacity(line.len());
+        let mut last = 0;
+        for (i, &n) in line.iter().enumerate() {
+            if i != 0 && i + 1 != line.len() && !turns[n].bracketed {
+                continue;
+            }
+            if i > last + 1 {
+                let (a, b) = (turns[line[last]], turns[n]);
+                if !a.bracketed
+                    || !b.bracketed
+                    || self.at(a.uv).distance(&self.at(b.uv)) < FOLD_STEP
+                    || !self.across(a.uv, b.uv, 0.5).1
+                {
+                    kept.extend_from_slice(&line[last + 1..i]);
+                }
+            }
+            kept.push(n);
+            last = i;
+        }
+        // A closed fold needs at least three distinct places, including across a periodic seam.
+        if let [a, _, b] = kept.as_slice() {
+            if self.at(turns[*a].uv).distance(&self.at(turns[*b].uv)) < FOLD_STEP {
+                return line.to_vec();
+            }
+        }
+        kept
     }
 
     /// Whether a fold runs back from `a` to `b`, two places of it: `Some(false)` with the side where the normal's z is more
@@ -650,7 +692,13 @@ impl Sweep {
         });
         let j = usize::from(most[1] < most[0]);
         if most[j] >= 0.05 {
-            return None;
+            // At a shared seam the trimmed face can end inside its supporting surface.
+            // Use that boundary where the other side is a whole patch.
+            return (self.options.grown
+                && faces[0].rect != faces[1].rect
+                && s0.sgn == s1.sgn
+                && self.edges[k.edge].tol > super::corners::NOTHING)
+                .then_some(usize::from(faces[0].rect));
         }
         // A rounding that runs into the face is as steep there: then the one that is no spline.
         let is_spline = |j: usize| matches!(&*faces[j].s, Surface::BSpline(_));
@@ -909,7 +957,7 @@ impl Sweep {
             return Ok(folds);
         }
         let mut number: BTreeMap<TriangleSide, usize> = BTreeMap::new();
-        let mut turns: Vec<(Pnt2d, EndRef)> = Vec::new();
+        let mut turns: Vec<Turn> = Vec::new();
         let mut next: Vec<Vec<usize>> = Vec::new();
         for t in &s.t {
             tick();
@@ -940,16 +988,15 @@ impl Sweep {
     }
 
     /// Where a face turns over between two nodes, and what a fold ends at there.
-    fn turn_between(
-        &self,
-        s: &Surf,
-        side: TriangleSide,
-        on_borders: &TurnsOnBorders,
-    ) -> (Pnt2d, EndRef) {
+    fn turn_between(&self, s: &Surf, side: TriangleSide, on_borders: &TurnsOnBorders) -> Turn {
         if let Some(&(c, k)) = on_borders.get(&side) {
             let c = &self.coedges[c];
             if let Some(&t) = c.trans.get(&k) {
-                return (place(&c.pc, t), EndRef::Edge(c.edge, t));
+                return Turn {
+                    uv: place(&c.pc, t),
+                    end: EndRef::Edge(c.edge, t),
+                    bracketed: true,
+                };
             }
         }
         let from = s.uv[side.0].xy();
@@ -969,8 +1016,14 @@ impl Sweep {
                 .find(|&x| g(x) * f64::from(s.sn[n]) > 0.0)
                 .unwrap_or(at(0.0))
         };
-        let t = root(g, beside(side.0, |x| x), beside(side.1, |x| 1.0 - x));
-        (Pnt2d::from_xy(from + way * t), EndRef::None)
+        let (a, b) = (beside(side.0, |x| x), beside(side.1, |x| 1.0 - x));
+        let bracketed = g(a) * g(b) <= 0.0;
+        let t = root(g, a, b);
+        Turn {
+            uv: Pnt2d::from_xy(from + way * t),
+            end: EndRef::None,
+            bracketed,
+        }
     }
 
     /// The fold of face `f` through the `turns` that `line` names. None for one without a length. An end that is not on an
@@ -979,11 +1032,12 @@ impl Sweep {
         &self,
         f: usize,
         line: &[usize],
-        turns: &[(Pnt2d, EndRef)],
+        turns: &[Turn],
         locals: &mut usize,
     ) -> Step<Option<Curve>> {
         let s = &self.faces[f];
-        let places: Vec<Pnt2d> = line.iter().map(|&n| turns[n].0).collect();
+        let line = s.fold_guides(line, turns);
+        let places: Vec<Pnt2d> = line.iter().map(|&n| turns[n].uv).collect();
         let line: Vec<usize> = s.straight_on(&places).iter().map(|&i| line[i]).collect();
         let (Some(&first), Some(&last)) = (line.first(), line.last()) else {
             return Ok(None);
@@ -1002,11 +1056,11 @@ impl Sweep {
         let mut length = 0.0;
         let mut before: Option<Pnt> = None;
         for (i, &n) in line.iter().enumerate() {
-            let q = turns[n].0;
+            let q = turns[n].uv;
             let p = s.at(q);
             if let Some(before) = before {
                 let d = p.distance(&before);
-                if d < 1e-7 {
+                if d < FOLD_STEP {
                     if i + 1 == line.len() {
                         k.uv.pop();
                         k.uv.push(q);
@@ -1025,14 +1079,14 @@ impl Sweep {
         if !length.is_finite() {
             let why = "a fold runs through a place where its surface has no value";
             // Beside the first of its places that has a value.
-            let mut points = line.iter().map(|&n| s.at(turns[n].0));
+            let mut points = line.iter().map(|&n| s.at(turns[n].uv));
             let known = points.find(|p| p.x().is_finite());
             return Err(Stop::Wrong(why.into(), None).on_part(known));
         }
         k.tb = length;
         self.densify(&mut k);
         k.base.clone_from(&k.ts);
-        let mut end = |n: usize| match turns[n].1 {
+        let mut end = |n: usize| match turns[n].end {
             on_edge @ EndRef::Edge(..) => on_edge,
             _ => {
                 *locals += 1;
@@ -1325,6 +1379,29 @@ mod tests {
     }
 
     #[test]
+    fn only_a_bracketed_run_can_replace_an_excursion_off_the_equator() {
+        let s = curves_of(MakeOneAxis::sphere(5.0), |_| Vec::new());
+        let ball = &s.faces[0];
+        let turn = |u, v, bracketed| Turn {
+            uv: Pnt2d::new(u, v),
+            end: EndRef::None,
+            bracketed,
+        };
+        let mut turns = [
+            turn(1.0, 0.0, true),
+            turn(1.2, 0.02, false),
+            turn(1.1, 0.01, false),
+            turn(1.3, 0.0, true),
+        ];
+        let line = [0, 1, 2, 3];
+        assert_eq!(ball.fold_guides(&line, &turns), [0, 3]);
+        turns[3].bracketed = false;
+        assert_eq!(ball.fold_guides(&line, &turns), line);
+        turns[3] = turn(1.0, 0.0, true);
+        assert_eq!(ball.fold_guides(&line, &turns), line);
+    }
+
+    #[test]
     fn a_fold_does_not_run_past_its_end_and_back() {
         let s = curves_of(MakeOneAxis::sphere(5.0), |_| Vec::new());
         let ball = &s.faces[0];
@@ -1382,6 +1459,26 @@ mod tests {
     }
 
     #[test]
+    fn a_loose_seam_uses_the_trimmed_side_of_a_grown_face() {
+        let mut s = curves_of(MakeOneAxis::cone(10.0, 5.0, 10.0).unwrap(), |_| Vec::new());
+        let mut k = s
+            .curves
+            .iter()
+            .find(|k| k.s[0].face != k.s[1].face && k.s[0].sgn == k.s[1].sgn)
+            .unwrap()
+            .clone();
+        s.options.grown = true;
+        s.edges[k.edge].tol = 1e-5;
+        s.faces[k.s[0].face].rect = true;
+        s.faces[k.s[1].face].rect = false;
+        assert_eq!(s.steeper(&k), Some(1));
+        k.s.swap(0, 1);
+        assert_eq!(s.steeper(&k), Some(0));
+        k.s[0].sgn *= -1;
+        assert_eq!(s.steeper(&k), None);
+    }
+
+    #[test]
     fn the_edge_of_a_steep_wall_lies_on_the_wall() {
         let on_walls = |top: f64| {
             let s = curves_of(MakeOneAxis::cone(10.0, top, 10.0).unwrap(), |_| Vec::new());
@@ -1431,5 +1528,38 @@ mod tests {
         let two = |s: &Sweep| along_the_rim(s, &[([0.0, 0.2], [0, 1]), ([0.2, 0.5], [1, 2])]);
         assert_eq!(count(two), (2, 2));
         assert_eq!(count(|s| along_the_rim(s, &[([0.0, 1.0], [0, 0])])), (1, 0));
+    }
+
+    #[test]
+    fn a_fold_across_a_periodic_seam_keeps_its_interior() {
+        let s = curves_of(MakeOneAxis::sphere(5.0), |_| Vec::new());
+        let turn = |u, v, bracketed| Turn {
+            uv: Pnt2d::new(u, v),
+            end: EndRef::None,
+            bracketed,
+        };
+        let turns = [
+            turn(0.0, 0.0, true),
+            turn(2.0, 1e-8, false),
+            turn(4.0, 1e-8, false),
+            turn(2.0 * PI, 0.0, true),
+        ];
+        let line = [0, 1, 2, 3];
+        let ball = &s.faces[0];
+        assert!(ball.at(turns[0].uv).distance(&ball.at(turns[3].uv)) < 1e-7);
+        assert!(ball.at(turns[0].uv).distance(&ball.at(turns[1].uv)) > 5.0);
+        assert!(
+            s.fold_through(0, &line, &turns, &mut 0).unwrap().is_some(),
+            "remaining guides {:?}",
+            ball.fold_guides(&line, &turns)
+        );
+        let closed = [0, 1, 2, 3, 0];
+        let ring = [
+            turn(0.0, 0.0, true),
+            turn(0.5, 0.0, false),
+            turn(1.0, 0.0, true),
+            turn(2.0, 0.0, false),
+        ];
+        assert_eq!(ball.fold_guides(&closed, &ring), closed);
     }
 }

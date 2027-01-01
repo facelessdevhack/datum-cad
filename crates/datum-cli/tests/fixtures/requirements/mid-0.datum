@@ -1,0 +1,14 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = move(box(1mm,1mm,1mm),10mm,0mm,0mm);
+    let obstacle = move(box(1mm,1mm,0.027mm),0mm,0mm,0.05mm);
+    let car = box(1mm,1mm,0.027mm);
+    let shaft = cylinder(1mm,1mm,datum_z());
+    rail(provide(base.guide, Fit {d:1mm}, shaft),
+         provide(car.hub, Fit {d:1.6mm}, shaft), 0mm, 4mm, 0mm);
+    glue(provide(base.side, Fit {d:1mm}, shaft),
+         provide(obstacle.mount, Fit {d:1mm}, shaft));
+    obligation(always(interference(car,obstacle) + 0 <= 0.005), fdm);
+    emit assembly(base, car, obstacle);
+}

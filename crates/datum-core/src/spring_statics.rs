@@ -249,19 +249,24 @@ fn forces<'a>(
         .chain(sites.map(|s| ("a spring", s.span, Some(s))))
 }
 
-/// `E0841` where forces act in an assembly with a `gear_drive`: a load on one shaft of a train is not carried on to
-/// the others.
+/// `E0841` where forces act in an assembly with a `gear_drive`, or with a rack beside a `rail` or `slide`: a load on one
+/// shaft of a train is not carried on to the others.
 pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
-    let drive = graph.gears.iter().find(|s| s.members().is_some())?.drive;
-    let drive = design.gear_drives.get(drive)?;
+    let gears = graph.gears.iter().find(|s| s.members().is_some());
+    let gears = gears.and_then(|s| Some(("gear_drive", design.gear_drives.get(s.drive)?.span)));
+    let rack = || {
+        let (drive, _) = crate::path_rail::seat::tied(graph).find(|(_, t)| !t.on_path)?;
+        Some(("rack_drive", design.rack_drives.get(drive)?.span))
+    };
+    let (form, drive) = gears.or_else(rack)?;
     let (what, span, _) =
         forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
     let message = format!(
-        "{what} in an assembly with a `gear_drive`: how gears carry a force or a torque from one shaft to another is \
+        "{what} in an assembly with a `{form}`: how gears carry a force or a torque from one shaft to another is \
          not worked out yet, so neither where the machine comes to rest nor what its drive needs is known. Take the \
-         `gear_drive` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
+         `{form}` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
     );
-    let label = Label::new(drive.span, "these gears turn each other");
+    let label = Label::new(drive, "these gears turn each other");
     Some(
         Diagnostic::error(message, span)
             .with_code("E0841")

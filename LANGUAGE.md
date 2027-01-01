@@ -261,7 +261,7 @@ type := Ident                              ; a named type
 | Solid | `Solid` | geometry builders, `union`, fn returns |
 | Part | `Part` | `assembly(...)`; or a `Solid`/`StandardPart` where `Part` is expected |
 | Axis | `Axis` | `datum_z()` |
-| Face | *(not writable as an annotation)* | field access on a Solid/Part (`body.inner`); `mesh(...)`; `provide(...)` (the interface it registers) |
+| Face | `Face` | field access on a Solid/Part (`body.inner`), `mesh(...)`, or the interface registered by `provide(...)` |
 | FaceSet | *(not writable as an annotation)* | a `.face_<tag>` access on a Solid/Part (`b.face_top`) — a deterministic set of faces |
 | EdgeSet | *(not writable as an annotation)* | a `.edge_<tag>` access (`b.edge_vertical`) or `edge_between(...)` — a deterministic set of edges |
 | Surface | `Surface` | a 3D patch built by `surface_patch` or `trim_surface`, finished with `stitch` or `thicken` |
@@ -289,11 +289,11 @@ type := Ident                              ; a named type
 
 **Writable annotation names** (anywhere a `type` is required — `let`, params, struct fields,
 return position): `Length`, `Angle`, `Count`, `Dimensionless`, `Area`, `Volume`, `Force`,
-`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`,
+`Stress`, `Torque`, `Stiffness`, `RotationalStiffness`, `Mass`, `Time`, `Density`, `Text`, `Bool`, `Solid`, `Part`, `Axis`, `Face`,
 `Profile`, `Path`, `FitClass`, `StandardPart`, `Material`, `Fixture`, `ForceLoad`, `LoadCase`,
 `Spring`, `SpringGuide`, `SpringSite`, `StopSite`, `JointModel`, `Dovetail`, `Font`, any declared struct name, plus
 `[T]` and `(T, U, …)` built from those. (A `struct` may not take a builtin type's name —
-`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`Face`, `FaceSet`, `EdgeSet`, and `Target` are NOT writable as
+`struct Force { … }` is `E0120`, and so is a struct named like a process, `struct sla { … }`.) An anonymous derived dimension such as inverse length has no annotation. **`FaceSet`, `EdgeSet`, and `Target` are NOT writable as
 annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access or a builtin).
 `Profile` and `Path` *are* writable (like `Solid`), so a helper may declare
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
@@ -405,9 +405,21 @@ import "lib/parts.datum";    // alias = parts       (trailing .datum stripped)
 The **alias** is the path's last `/`-segment with a trailing `.datum` stripped. Qualify
 imported `pub` names with `::`. `import` binds nothing exportable (always private).
 
+**Bundled module.** `import "std/links";` gives the alias `links`. The program includes
+`std/links.datum` as source. Its `links::hinge_pin(axle, hub, lo, hi)` calls `pivot` with
+two located `Face` interfaces and two `Angle` limits. Errors in the helper point into
+`std/links.datum`. If the importing directory has its own `std` entry, the ordinary
+project import wins, including errors for a missing `links` module or a sandbox escape.
+Only the exact spelling `"std/links"` selects the bundled module.
+The viewer tracks the bundled text and checks for a new local `std` entry beside the
+importer. It never opens the diagnostic name relative to the working directory.
+`datum help std/links` shows its public functions and comments. Use
+`datum help links::hinge_pin` for just that function.
+
 **Sandbox.** Imports are project-relative. A resolved path that leaves the project root — an
 absolute path, a `../..` that climbs out, or a symlink pointing outside — is rejected with
-`E0389`. Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
+`E0389`. The same check applies to each source file in an imported directory.
+Symlinks are followed behind a missing folder too (`gone/../link.step`). Import cycles are
 `E0387`; an ambiguous alias is `E0388`.
 
 **Modules are directories.** All `.datum` files in one directory share a scope (sibling files
@@ -516,6 +528,13 @@ pub fn gear(module: Length, teeth: Count, pa: Angle = 20deg, bore: Length) -> So
   tuple type.
 - A non-unit function **must contain a `return`** (bodies are flat). Unit functions need none.
 - `pub` exports the function to importing modules; the default is private (module-local).
+
+A `Face` parameter or result carries the interface returned by `provide(...)`, including
+its locator. It can also be stored in a struct field, a list `[Face]` or a tuple `(Face, Face)`.
+
+```datum
+fn turning(a: Face, b: Face) { pivot(a, b, -30deg, 30deg); }
+```
 
 ### 3.4 Visibility and the entry point
 
@@ -1573,6 +1592,7 @@ All take **positional arguments only**.
 | `helical_gear(module, teeth, pressure_angle, width, helix_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` | `(Length, Count, Angle, Length, Length[, Angle[, Length]])` | `Solid` |
 | `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
+| `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` | `(Length, Count, Angle, Length, Angle[, Length])` | `Solid` |
 | `printed_thread(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_hole(diameter, pitch, depth[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
 | `printed_thread_iso(diameter, pitch, length[, clearance])` | `(Length, Length, Length[, Length])` | `Solid` |
@@ -2222,8 +2242,9 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     At three places of each wall all of the part goes by. On the faces there are up to about 20,000 places more. What is
     too near between these places, in the middle of a face above all, is not seen. Too much play is not measured on the result.
     The grown faces and roundings are held one by one against the same 1 % and 0.002 mm, and what would stay empty by no
-    more than 0.002 mm is filled. Measured on a scan of 15,917 faces with `0.3mm` along four directions: 0.2997 to
-    0.3016 mm on the faces, at least 0.2997 mm beside the walls.
+    more than 0.002 mm is filled. In a development test on a scan of 15,917 faces with `0.3mm` clearance, all 37
+    directions tested gave valid volumes and cavities. The sampled clearance was 0.2997 to 0.3016 mm on the faces
+    and at least 0.2984 mm beside the walls. Of those sweeps, 31 needed local repairs (`W0967`).
   - **Every result is checked before it is returned.** It is held against the part at many places: it must begin where
     the part begins, end where the part ends plus the travel, and be solid in between, and there the travel must have
     closed every gap of the part. The places are the middles of up
@@ -2239,8 +2260,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     places, how far and where.
   - **A gap of the part must be closed by the travel**: a void in it, a groove or a hole across the move, the way from
     one body to the next one over it or beside it. With a shorter travel something in the middle would stay empty, and a
-    volume with a hollow in it is not built: that is `E0967`. The gap is measured where it is widest, and the message
-    names the travel that closes it. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
+    volume with a hollow in it is not built: that is `E0967`. The message gives the travel needed for the widest gap found.
+    A longer travel can reveal another gap. What would stay empty by no more than 0.002 mm, up or sideways, is filled, for the
     volume is no more exact than that: a hole 20 mm deep that leans by 0.2 degrees against the move makes no gap. Where
     two bodies, or two parts of one, only touch beside each other, seen along the move, the travel has to close the gap
     wholly, or the volume would hang together in a line there. With a clearance the gaps of the grown part count: a void
@@ -2254,13 +2275,13 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
       programs, often does not come out.
     - With a clearance some shapes cannot be grown, narrow tubes and sharp kinks above all.
     - A much larger part comes out less often: of 37 runs 25 were good, and 21 with everything ten times as large.
-    - A scan does not come out in every direction: the one above did in 34 of 37 with `0.3mm`. Try one a few
-      degrees off.
+    - The sweep keeps the requested direction. A scan can still be refused where the move runs nearly parallel
+      to a face or where a curved surface folds back on itself. If the design permits, try a direction a few degrees off.
     - Your own `cut` can still fail (`E0417`) for a reason that lies in its block, such as a side of it that all but
       lies on a face of the volume. Make the block a little larger or smaller.
     - `datum assembly` does not check the fit of such a cavity.
-  - **Time.** Most parts take seconds. The scan took 5 to 18 minutes of processor time and more than 5 GB of memory
-    along those four directions. The geometry cache keeps the result, with its warning.
+  - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
+    memory. The geometry cache keeps the result, with its warning.
 - `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
   addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
   angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
@@ -2313,6 +2334,39 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
         obligation(interference(screw, placed) <= 0.0, fdm);
         obligation(clearance(screw, placed) >= 0.02mm, fdm);
         emit union(screw, placed);
+    }
+    ```
+- `bevel_gear(module, teeth, pressure_angle, width, cone_angle[, backlash])` is a bevel gear with straight teeth, for shafts that
+  meet. **The tip of its cone is the origin**, it opens toward `+Z`, and a tooth is on `+X`: two gears that mesh have their
+  origins in one point.
+  - `cone_angle` (1° to 85°) lies between the axis and the pitch cone. The two of a pair make up the angle of the shafts, and
+    their sines are as the numbers of teeth: on shafts at 90° `atan2(teeth * 1mm, other * 1mm)`, at any angle `s`
+    `atan2(sin(s) * 1mm, (other / teeth + cos(s)) * 1mm)`, where `other` is the number of teeth of the other one.
+  - `module` is that of the **large end**: the pitch circle there is `module · teeth` wide, and lies
+    `module · teeth / (2 · sin(cone_angle))`, the cone distance, from the origin (the same for both gears of a pair). There
+    the tips stand 1 module outside the pitch cone and the roots 1.25 inside, measured across it, so the gear is
+    `module · (teeth + 2 · cos(cone_angle))` wide. Toward the origin all of it gets smaller in proportion.
+  - `width` is the length of the teeth along the pitch cone, from the large end toward the origin: up to 0.9 of the cone
+    distance, a third of it is usual. Each tooth ends in planes across the pitch cone; inside the roots the gear is flat
+    across its axis. Fuse a hub to it and `cut` its bore with a cylinder:
+    `bore_hole` is for gears that stand on `z = 0` (`E0465`).
+  - `backlash` makes every tooth that much thinner along the pitch circle of the large end, half of it on each flank.
+  - The teeth are spherical involutes in 14 flats a flank. Every flat lies in a plane through the origin, its corners on
+    the exact curve and the rest inside the tooth, so flats never dig in.
+  - Use `gear_drive(a, b)` (§9.5) on two `bevel_gear`s, each on a pivot. See
+    [the differential](examples/bevel_differential.datum) for four pairs sharing a carrier.
+  - `connect`, `center_distance` and `rack_drive` refuse a bevel gear: turn it into its place. The first one here stands on the
+    `Z` axis, the shaft of the second one points to `+X`; for an odd number of teeth of the second one leave out the
+    `180deg / teeth`. Turned by `a` about its own axis, the first one turns the second one by `-a · teeth / other`:
+    ```
+    fn main() {
+        process fdm;
+        let pinion = bevel_gear(2mm, 14, 20deg, 8mm, atan2(14mm, 28mm), 0.1mm);
+        let wheel = bevel_gear(2mm, 28, 20deg, 8mm, atan2(28mm, 14mm), 0.1mm);
+        let placed = rotate(rotate(wheel, 0, 0, 1, 180deg / 28), 0, 1, 0, 90deg);
+        obligation(interference(pinion, placed) <= 0.0, fdm);
+        obligation(clearance(pinion, placed) >= 0.05mm, fdm);
+        emit union(pinion, placed);
     }
     ```
 - `printed_thread(d, pitch, length)` / `printed_thread_hole(d, pitch, depth)` build a **3D-printed
@@ -2392,7 +2446,7 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
 |---|---|---|---|
 | `mesh(part)` | `(Solid)` | `Face` | the `GearMesh` interface on the part (`E0311` if none provided) |
 | `center_distance(a, b)` | `(Solid, Solid)` | `Length` | the sum of the pitch radii (also of a `worm` and its wheel, whose shafts cross), for a `ring_gear` and the gear inside it their difference; `E0312` if there is none |
-| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** only, not over its motion: of that `datum assembly` proves that nothing collides, and the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
+| `clearance(a, b)` | `(Solid, Solid)` | `Length` | the smallest gap between the two solids, 0 when they touch: `obligation(clearance(arm, cover) >= 0.5mm, fdm);`. Measured **where the machine is built** unless wrapped in `always` (§9.7). In `datum assembly` the `gap:` line under the requirement has the smallest gap it saw on the way, between which parts and where (§9.5). Only inside `obligation(...)`, else `E0313` |
 | `interference(a, b)` | `(Solid, Solid)` | `Count` | the volume (mm³) `a` and `b` share — solid by solid for compounds; same restriction as `clearance` (`E0313`) |
 | `interference(x)` | `(Solid)` | `Count` | the volume (mm³) the distinct SOLIDS of `x` (an STL member: the solid its mesh bounds, §3.5) share with ONE ANOTHER, every pair checked (a touching contact shares none): `obligation(interference(machine) <= 0.0, fdm)` proves no two parts of an assembled layout interpenetrate. A failing verdict names the largest overlapping pairs by their union member names (`schrauben/schraubensatz 3/gelenkschraube_2 <-> joch: 0.8mm³ at (x, y, z)`). Same restriction as `clearance` (`E0313`) |
 | `volume(part)` | `(Part)` | `Volume` | the EXACT kernel volume (mm³), what the solids of one part share counted once; an assembly sums its parts — same restriction as `clearance` (`E0313`) |
@@ -2679,7 +2733,8 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 |---|---|---|---|
 | `require(pred)` | 1 | `Bool` | build-time precondition (recorded as a requirement) |
 | `ensure(pred)` | 1 | `Bool` | build-time invariant; `==` uses tolerance-band equality (relative `1e-6`, `1e-6` absolute floor except for `Mass`/`Density`) |
-| `obligation(pred, process)` | 2 | `Bool`, process ident | a **post-build measured** predicate, checked under `process`: ONE measurement call (`clearance`, `interference`, `volume` / `mass` / `weight` — optionally scaled by constants —, `safety_factor`, `max_deflection`, `joint_gap`, `spring_force`, or where a part is: `point_distance`, `frame_angle`, `backtrack`, §9.8) compared, on either side, with ANY expression that evaluates to a number (or, for a stiffness comparison, `k * max_deflection(other, case)`, §9.2) — a literal, a bound name, arithmetic, a call of a function or a module-qualified call (`<= core::chain_hold()`), evaluated exactly as if it were bound first |
+| `obligation(pred, process)` | 2 | `Bool`, process ident | a post-build comparison under `process`. Use `+ - * /` with measurements and numbers on either side (§9.7), or compare one FEM, spring, effort or position measurement with a value (§9.2, §9.6, §9.8). A constant can be any numeric expression, including a module-qualified call like `core::chain_hold()`. |
+| `always(pred)` | 1 | `Bool` | the entire first argument of `obligation`. Check the comparison through the motion of the emitted machine, e.g. `obligation(always(clearance(table, walls) >= 0mm), fdm);` (§9.7, `E0655`). |
 | `provide(face, signature [, locator])` | 2 or 3 | `Face`, `Struct(_)`, optional `Solid` | registers an interface on a face and returns it (one per face, duplicate → `E0332` — except several LOCATED interfaces, each with its own locator, §9.5); the optional `locator` makes it a **located** interface (its mate frame = the locator's construction frame, `E0356` if underivable) |
 | `connect(a, b [, center_distance])` | 2 or 3 | `Face`, `Face`, optional `Length` | joins two **provided** interfaces: a gear mesh, a shaft in a bore (stays free to turn and to slide) or face on face (stays free to shift and to turn), so by itself it leaves the part loose; 3rd arg overrides the nominal gear-mesh center distance |
 | `bolt(a, b, fastener[, washer][, nut])` | 3–5 | `Face`, `Face`, `StandardPart`[, `StandardPart`[, `StandardPart`]] | joins two provided interfaces. After a cap screw, in any order: a `plain_washer` under its head, and a `hex_nut` or a `thread_insert` that it is put into, of the same size. One bolt leaves the spin about its axis free: a part is held by two. |
@@ -2694,7 +2749,7 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
 | `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
 | `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
-| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the `rail_along` on the rack's path ROLLS the pinion on the rack; it holds nothing (§9.5) |
+| `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the travel along the rack ROLLS the pinion on it; it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
 | `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
@@ -3996,9 +4051,12 @@ links are checked against the structure, not against each other.
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
 
-#### Stating the mounting order with `steps:` and `way`
+For joint choices use `datum help mechanisms`. For mechanisms without a dedicated
+operation, try the usual name, for example `datum help pin slot` or `datum help "cam follower"`.
+The answer names available operations and their limits. `datum help slot` also covers
+rounding the slot entry. An unknown word returns nearby names and the joint guide.
 
-Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
+**Stating the mounting order with `steps:` and `way`.** Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
 to check a particular order. Give one base, then just this named argument. Give each member once.
 The nonempty list accepts solids, parts, nested assemblies and `..parts` to spread a list.
 A list of parts can also come from an expression such as `steps: parts`. Write `way` directly
@@ -4135,21 +4193,34 @@ it a DRIVER like a slide's. It removes all but the travel (keyed: no spin). Past
 end the frame runs straight on along the end tangent (the carriage leaving its guide). Loops
 through it are solved like any joint's (the frame is smooth along the spine).
 
-**`rack_drive(rack, pinion)`** — a pinion on the carriage DRIVEN by the travel: the pinion's
-`pivot` (free: no `at`; written before the `rack_drive`) turns so that it ROLLS on the rack. `rack`
-holds exactly one `rack_along` rack (the rack itself, or the part it is fused into), `pinion`
+**`rack_drive(rack, pinion)`** couples a pinion's `pivot` and the travel along a rack.
+Either can drive. Give the driver an `at`. Without one, a pivot with a range drives the rack,
+and a free pinion follows its rail. A follower's range limits the travel that the driver may ask
+for (`E0777`). The joint that drives a sweep may also be chosen by an explicit pose.
+
+Use one call for each rack. In [the parallel gripper](examples/rack_gripper.datum) the two rails
+point along +X and the pinion turns about +Z. One radian moves the jaw on the +Y side by −6 mm
+and the other by +6 mm. Each rack uses its own pitch radius, including when two gears on one
+shaft have different modules. Two racks on one carriage must agree on its travel (`E0529`).
+
+`rack` holds exactly one `rack_along` rack (the rack itself, or the part it is fused into; one printed in pieces is one `rack_along` cut apart), `pinion`
 exactly one `spur_gear` (the gear, or the pinion part) with the rack's module and pressure angle;
-the `rail_along` is the one on the rack's path. As the carriage goes from its home `s_h` to `s`,
+which joints it means is read in each assembly from the parts: the pinion turns on a `pivot` of the
+carriage, and the carriage travels on a `rail_along` on the rack's path. A STRAIGHT rack may also go
+past the pinion, or the pinion past it, on a `rail` parallel to it, or on a `slide` that a second `slide` or `rail`
+beside it keeps from turning; then the travel of that joint takes the place of `s` below. As the carriage goes from its home `s_h` to `s`,
 the pivot turns by `±(λ(s) − λ(s_h)) / r` — `λ` the ROLLING ADVANCE of the rack's pitch point
 (`rolling_stations`: the pitch point's velocity projected on the frame's tangent, how far a
 pinion carried in the frame rolls without slip on the rack standing still; the rack's teeth are
 spaced by it), `r = module · teeth / 2` — in the sense that rolls it (read from the assembled
-pose). Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
+pose). For a following carriage datum finds the station by halving the allowed interval in
+`s` until the roll agrees, counting from home and carrying whole laps through the seam. A turn
+beyond either end is refused. Proven on the assembled pose (`datum check`): the gear's axis lies along the rack's face
 width, on its pivot's axis, its centre at the pitch point's `s` — each within 0.001 mm, an angle
 by what it moves at the gear's farthest point — and `r` (plus at most half a
 module of backlash offset; closer only as far as the rack's own `backlash` keeps the flanks
 apart, together with the pinion's, and at most a quarter of the module) from the pitch line along the teeth's direction, its face over the
-rack's (`E0526`); over the `rail_along`'s whole range the pinion stays on the rack's teeth, at
+rack's (`E0526`); over the carriage's actual travel the pinion stays on the rack's teeth, at
 most half a tooth pitch past its first and last tooth,
 and the `rail_along` and the `pivot` are in one emitted assembly (both `E0526`); and its teeth mesh the rack's IN PHASE — a rack tooth facing a pinion gap
 within the backlash the centre offset and the own `backlash` of rack and pinion leave, else `E0527` (a tooth on a tooth), naming the turn
@@ -4162,17 +4233,24 @@ the shift stays within the backlash (`E0526`). Model the pinion at the carriage'
 station: put the home at `rolling_stations(path, (x, y, z), π · module, s0, s1)[k]` and turn the
 `spur_gear` (tooth 0 on its `+X`) half a tooth so a gap points at the rack. In the motion sweep the
 pinion turns with the travel, so its real teeth are checked against the rack's at every sample.
+What stops the pinion from coming off its pin is asked at the angles that the rack gives it only as long as it cannot lift
+out of the rack: a pinion that can go farther along its pin than the teeth overlap turns freely there.
 In parametric exports, an angle used to spin the spur gear directly about its local Z axis
 is held at its checked value. Re-export after changing tooth phase so datum checks engagement again.
 
 **`gear_drive(a, b)`** — two gears that mesh turn each other. `a` and `b` hold exactly one `spur_gear`, `helical_gear`,
-`ring_gear` or `worm` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
+`ring_gear`, `worm` or `bevel_gear` each: the gear itself, or the part that it is fused into or that a bore was cut from. Name every pair that
 meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 
 - **You type no ratio.** datum reads teeth, module, distance, direction and phase from the gears as they are drawn. One
   part has to carry the axes of both: between it and each gear lies a `pivot` on the axis of that gear. It may turn itself: a
   carrier with planets, on a pivot in the axis of a ring gear that stands still. All pairs and `rack_drive`s together say how
-  the machine turns. A pivot with an `at` leads, then one with a range; the others follow. A differential has two that lead.
+  the machine turns. A joint with an `at` leads, then a pivot with a range. A differential has two that lead.
+- **Axial travel.** A `rail` or `slide` parallel to the shafts can carry a turning gear along its axis.
+  The faces must overlap by at least one module or the width of the narrower face, whichever is smaller,
+  over the entire stroke. When a rack drives the guide, the stroke comes from the train. Datum
+  checks contact ratio and lag at both ends. Moving a helical gear by Δz along its own +Z adds
+  Δz · tan(β) / r radians to its turn, even with its mate fixed to the frame. The helix angle β carries its sign.
 - **`datum check`** compares module, pressure angle and helix angle (gears beside each other: opposite hands; a gear in a ring:
   the same hand), and asks that the axes are parallel and as far apart as the pitch radii say (`center_distance(a, b)`) or up to half a module
   more, in a ring gear up to half a module less (`E0526`); that a tooth stands in a gap (`E0527`, with the turn that is
@@ -4182,12 +4260,27 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   `module · cos(helix)` and `tan(pressure_angle) · cos(helix)`, and the shafts stand at the sum of the two helix angles (that of a
   worm is 90° less its lead angle), a left hand counted negative; 0.1° beside that is refused. The shafts are as far apart as the two pitch radii, and the teeth touch
   in one point that has to stay inside both faces. `E0526` names the numbers that would be right.
-- **Give the teeth play:** `backlash` in the gears, or 0.1 to 0.2 mm more distance. Two gears without any play are refused:
+- **Shafts that meet** take two straight `bevel_gear`s with the same apex, module, pressure angle and cone distance.
+  The two cone angles add up to the shaft angle. The faces must share at least one module along the cone, or the
+  narrower width if less. About their own positive axes, relative to their carrier, the turns obey
+  `turn_b = -turn_a * teeth_a / teeth_b`. Turn the second gear into phase about its own axis **before** placing it
+  (`E0527`). The virtual spur gears with `teeth / cos(cone_angle)` teeth must have a contact ratio of at least one.
+  The play at the large end is the sum of the two backlashes and must exceed the combined error of the flats.
+  Both the play and the module taper toward the apex. `datum assembly` measures common width at equal distances
+  from the apex. The contact ratio in the report uses the finished flanks. If their tips run past the mate's
+  base cone and clearance at the roots cannot be shown, the result is INDETERMINATE.
+  The stops on both shafts must keep the gears in mesh even at their outward limits. The report names how far
+  either gear can slide inward before the play is gone. At that point the flanks push the gear back outward.
+- **Give the teeth play:** `backlash` in the gears, or on parallel shafts 0.1 to 0.2 mm more distance. Two gears without any play are refused:
   a pivot that sits 0.004 mm beside the axis of its gear would jam them.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
   tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
+  Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
+  driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth. (On crossed shafts the ratio has to be 1 at least.)
+  A `rack_drive` is asked the same over the travel reached by its train: `PASS: rack … the finished teeth hold each other over the whole way`. A
+  pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
   On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
   teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
   float is INDETERMINATE until it is longer or its stops are closer.
@@ -4200,8 +4293,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
 - **Refused or undecided today:** a
-  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`); a pinion that moves a rack (the travel
-  turns the pinion, never the other way round); a
+  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`), a
   `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
   that load in an assembly without it).
 - **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
@@ -5064,6 +5156,37 @@ fn main() { process fdm; emit hinged_clip(); }
 
 ### 9.7 What an obligation is measured on
 
+Compare two expressions using `<`, `<=`, `>`, `>=` or `==`. Both sides can combine `clearance`, `interference`,
+`volume`, `mass` and `weight` with numbers and `+ - * /`. Name the shapes first. The ordinary rules for units
+apply. A bare integer `0` compared with a calculation takes its unit. For example,
+`obligation(clearance(a, b) + clearance(b, c) <= 5mm, fdm);` limits the sum of two gaps.
+
+Each measurement uses the geometry and uncertainty of its own check. For instance, adding 1 mm to
+both sides of a lower clearance limit still checks the turn envelope of a screwed part. Expressions
+without measurements evaluate as usual, so `0mm + 0mm` is exactly `0mm`. Arithmetic with measurements
+rounds the ends of the possible range outwards. A comparison passes or fails only if every possible
+value gives that answer. Overlapping bands, even for `==`, leave it INDETERMINATE. A divisor whose
+range includes zero always leaves it INDETERMINATE. The existing limit rules for a single measurement
+and a constant still apply.
+
+**Over the motion.** Wrap the whole comparison in `always(…)`. A machine without a drive has one
+pose. One measurement also decides the gap of parts fixed to each other. A member has zero clearance
+to itself, including when one side names a group containing the other side.
+
+A lower limit such as `obligation(always(clearance(table, lamp) >= 1mm), fdm);` is PROVEN when
+every moving pair is covered over the whole range. The lower bound must clear the same uncertainty
+band as a measured gap. A smaller gap seen along the way fails with the drive position. At a zero
+limit contact is allowed and overlap fails. Uncertain overlap, missing positions or an insufficient
+bound leave the requirement INDETERMINATE. A minimum cannot prove an upper limit.
+
+For other calculations each sweep sample is checked, including the additional positions measured
+between the original samples. The first violation names the drive and position. A pass is TESTED.
+Independent drives are swept one at a time with the others parked. Combinations of drives remain an
+open point even if one of the individual sweeps leaves a limit undecided. `datum verify` and
+`datum assembly` list open points even with `--brief`. The JSON check includes the measurements
+in source order and the ranges of the two expressions, `result_range` and `limit_range` (§9.7,
+[CLI.md](docs/CLI.md)).
+
 An obligation speaks about what is emitted, and nothing else that stands in the source changes a
 verdict. An operand is measured where the emitted deliverables place it, and how much that says depends on
 what they hold of it:
@@ -5176,7 +5299,7 @@ every part is held against every tray for what a part too near violates (`interf
 themselves FAILS whatever stands beside them, and `== x` has to hold of them, too. If one tray sees the others at
 more than 2048 places, the first three are INDETERMINATE unless one tray fails them. (Where a connector places something, nothing says how
 a seated part stands to another body.)
-In a machine that moves (§9.5) a `clearance` or `interference` between its parts is measured in
+Without `always`, a `clearance` or `interference` between the parts of a moving machine (§9.5) is measured in
 the built position, and the line says which: `; as built, with rail #0 at 0.000mm`. `datum verify`
 ends with `NOT CHECKED: the motion of …` for every drive it did not take through its range; `datum
 assembly` does that.

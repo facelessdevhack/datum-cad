@@ -106,7 +106,7 @@ pub(super) fn cut_out(
     is_made: impl Fn(ShapeId) -> Option<bool>,
 ) -> BTreeMap<ShapeId, CutOut> {
     let predicates = design.obligations.iter();
-    let predicates = predicates.filter_map(|o| o.predicate.as_ref());
+    let predicates = predicates.flat_map(|o| o.measurements());
     let mut leaves: BTreeSet<ShapeId> = predicates
         .flat_map(|pred| parts_of(design, &[pred.a, pred.b]))
         .collect();
@@ -386,6 +386,7 @@ fn bodies_of(shape: &Shape) -> &[ShapeId] {
         | ShapeKind::Gear { .. }
         | ShapeKind::RingGear { .. }
         | ShapeKind::Worm { .. }
+        | ShapeKind::BevelGear { .. }
         | ShapeKind::ImportedSolid { .. }
         | ShapeKind::ImportedAssembly { .. } => &[],
     }

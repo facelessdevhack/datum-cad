@@ -60,19 +60,21 @@ const SHORTCUTS: [Shortcut; 5] = [
     // The exhaustive search takes a part out along straight ways only: where one comes in round a
     // corner it finds no order (`under_the_roof`) or one with more moves (`under_the_board`). That
     // the ways round the corner are clear is measured in `cli_mounting_steps.rs`.
+    // `bevel_differential` has such ways too (a gear goes in and then up its shaft): straight ones alone give another order.
     Shortcut {
         off: ("DATUM_INSERTION_EXHAUSTIVE", "1"),
         kept_for: &[
             "path_rail_drive.datum",
             "under_the_roof.datum",
             "under_the_board.datum",
+            "bevel_differential.datum",
         ],
     },
     // (The search for a path with turns judges on the meshes either way: its work limit counts their
     // triangles.)
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        kept_for: &["path_rail_drive.datum"],
+        kept_for: &["issue570.datum", "path_rail_drive.datum"],
     },
 ];
 

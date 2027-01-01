@@ -260,6 +260,7 @@ impl Sweep {
                 self.is_alive(i)
                     && !self.corners_of(i).any(|x| is_old[x])
                     && self.is_within_corners(i, c.ta, c.tb)
+                    && (c.kind != Kind::Wall || self.table.tip_height(i, c.m).is_none())
             })
             .collect();
         for &i in &short {
@@ -280,7 +281,7 @@ impl Sweep {
     }
 
     /// mm in space.
-    fn length(&self, c: &Chain) -> f64 {
+    pub(super) fn length(&self, c: &Chain) -> f64 {
         let k = &self.curves[c.curve];
         let mut long = 0.0;
         let mut p = self.curve_point(k, c.ta);
@@ -314,7 +315,8 @@ impl Sweep {
         let mut any = false;
         for i in 0..self.chains.len() {
             let c = &self.chains[i];
-            if !self.is_alive(i) || !c.flat || c.kind != Kind::Wall {
+            let Some(sides) = c.flat else { continue };
+            if !self.is_alive(i) || c.kind != Kind::Wall {
                 continue;
             }
             any = true;
@@ -326,8 +328,13 @@ impl Sweep {
             let is_open = |f: usize| !self.faces[f].u_periodic && !self.faces[f].v_periodic;
             let can_be_one = is_one_region || face_of(left).is_some_and(is_open);
             if face_of(left) != face_of(right) || !can_be_one {
-                self.chains[i].kind = Kind::Shared;
-                self.chains[i].drawn = None;
+                let c = &mut self.chains[i];
+                for (e, o) in c.e[m].iter_mut().zip(sides) {
+                    e.o = o;
+                }
+                c.kind = Kind::Shared;
+                c.flat = None;
+                c.drawn = None;
                 continue;
             }
             if !is_one_region {
@@ -393,6 +400,19 @@ impl Sweep {
 
     /// Whether the borders that two half chains are for the region on their left are one line, as they were drawn.
     fn is_one_line(&self, [q, r]: [usize; 2], m: usize) -> bool {
+        let behind = |h: usize| {
+            let c = &self.chains[h / 2];
+            let side = c.flat.map_or_else(|| self.left_end(h, m).o, |s| s[h & 1]);
+            c.kind == Kind::Wall && (h & 1 == 0) != c.inside_left && side.k.is_none()
+        };
+        // Only a recessed strip between two projected borders. A face's own edge or a ridge must stay.
+        let (limit, uncertainty) = if self.options.grown && behind(q) && behind(r) {
+            let dev = |h: usize| self.curve_of(h / 2, m, h & 1 == 0).dev;
+            let missed = self.missed_at(q / 2).max(self.missed_at(r / 2));
+            (missed.min(self.options.fit), dev(q) + dev(r))
+        } else {
+            (0.0, 0.0)
+        };
         (1..8).all(|i| {
             occt_parallel::tick();
             let w = f64::from(i) / 8.0;
@@ -412,7 +432,8 @@ impl Sweep {
                     a = x;
                 }
             }
-            far((a + b) / 2.0).min(far(1.0 - w)) <= ONE_LINE
+            let apart = far((a + b) / 2.0).min(far(1.0 - w));
+            apart <= ONE_LINE || (apart <= limit && uncertainty > 0.0 && is_one(apart, uncertainty))
         })
     }
 
@@ -438,7 +459,7 @@ impl Sweep {
         c.drawn = None;
         if c.kind != Kind::Outline {
             c.kind = Kind::Wall;
-            c.flat = false;
+            c.flat = None;
             c.split = None;
             c.inside_left = (side == 0) == is_behind;
         }
@@ -514,7 +535,7 @@ impl Sweep {
             let split = self.chains[i].split.take();
             let c = &self.chains[i];
             let Some(t) = split else { continue };
-            if !self.is_alive(i) || c.kind != Kind::Wall || c.flat {
+            if !self.is_alive(i) || c.kind != Kind::Wall || c.flat.is_some() {
                 continue;
             }
             let most = c.tb - c.ta;
@@ -1078,7 +1099,7 @@ mod tests {
                 h.face = 0;
             }
         }
-        (s.chains[1].kind, s.chains[1].flat) = (Kind::Wall, true);
+        (s.chains[1].kind, s.chains[1].flat) = (Kind::Wall, Some(Default::default()));
         assert!(s.drop_flat());
         assert_eq!(s.life, [Life::Alive, Life::Gone, Life::Alive]);
         s.trace_loops()?;
@@ -1146,6 +1167,42 @@ mod tests {
     }
 
     #[test]
+    fn only_a_recess_within_both_fit_and_corner_error_is_a_line() {
+        let recess = |width, miss| {
+            let mut s = beside_an_outline(Kind::Wall, width);
+            s.options.grown = true;
+            s.chains[0].inside_left = false;
+            s.chains[0].hi.dev = 1e-6;
+            s.chains[1].hi.dev = 1e-6;
+            s.node_xy = vec![[0.0, 0.0], [1.0, 0.0]];
+            s.fill_table();
+            for c in &mut s.table.corners {
+                c.off = miss;
+            }
+            s
+        };
+        let mut s = recess(1e-6, 2e-6);
+        assert!(s.is_one_line([0, 3], 0));
+        let mut sides = s.chains[0].e[0].map(|e| e.o);
+        sides[0].k = Some(0);
+        s.chains[0].flat = Some(sides);
+        assert!(!s.is_one_line([0, 3], 0));
+        s.chains[0].flat = None;
+        s.chains[0].inside_left = true;
+        assert!(!s.is_one_line([0, 3], 0));
+        assert!(!recess(1e-5, 1e-4).is_one_line([0, 3], 0));
+        assert!(!recess(3e-6, 2e-6).is_one_line([0, 3], 0));
+        assert!(!recess(1e-6, 8e-7).is_one_line([0, 3], 0));
+        let mut bounded = recess(2.5e-5, 1e-4);
+        for chain in &mut bounded.chains {
+            chain.hi.dev = 1.5e-5;
+        }
+        assert!(!bounded.is_one_line([0, 3], 0));
+        assert!(recess(2.5e-6, 4e-6).is_one_line([0, 3], 0));
+        assert!(!recess(1e-6, 0.0).is_one_line([0, 3], 0));
+    }
+
+    #[test]
     fn a_short_wall_is_split_only_outside_its_corners() {
         let wall = |off| {
             let mut s = beside_an_outline(Kind::Outline, 1.0);
@@ -1179,7 +1236,7 @@ mod tests {
         let line = Line::from_pnt_dir(Pnt::new(0.0, 0.0, 0.0), gp::DX);
         let stretch = |v: usize, kind: Kind| Chain {
             kind,
-            flat: kind == Kind::Wall,
+            flat: (kind == Kind::Wall).then(Default::default),
             tb: LONG,
             drawn: Some((0.0, LONG)),
             ..chain(v, v + 1, end(Some(0), 1), end(Some(1), 2))

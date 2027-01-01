@@ -3,7 +3,7 @@
 //! a cached verdict is never reused across a change to the code that produced it — the
 //! FEM cache's `DATUM_FEM_SOURCE_HASH` trust model (the workspace version is `0.0.0`).
 //!
-//! Hashed: every file of `datum-core/src` (the joint / insertion / ride / retention /
+//! Hashed: every file of `datum-core/std` and `datum-core/src` (the joint / insertion / ride / retention /
 //! assembly / route / motion proofs AND the lowering, frames and IR they read — strict),
 //! `datum-occt/src` (the kernel shim) + its `build.rs`, this crate's `src` (the gate itself)
 //! and `datum-cli/src` (the checks of `datum assembly`, whose reports are cached too), plus the
@@ -28,6 +28,7 @@ fn main() {
     let mut files = vec![crates.join("datum-occt/build.rs")];
     for dir in [
         "datum-core/src",
+        "datum-core/std",
         "datum-occt/src",
         "datum-gate/src",
         "datum-cli/src",

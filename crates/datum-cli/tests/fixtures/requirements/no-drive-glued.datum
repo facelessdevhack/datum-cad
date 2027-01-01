@@ -1,0 +1,12 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let a = box(2mm,2mm,2mm);
+    let b = move(box(2mm,2mm,2mm), 3mm,0mm,0mm);
+    let shaft = cylinder(1mm,1mm,datum_z());
+    glue(provide(a.side, Fit {d:1mm}, shaft), provide(b.mount, Fit {d:1mm}, shaft));
+    obligation(always(clearance(a,b) >= 2mm), fdm);
+    obligation(always(clearance(a,b) >= 0.5mm), fdm);
+    obligation(always(volume(a) / volume(b) >= 2), fdm);
+    emit assembly(a,b);
+}

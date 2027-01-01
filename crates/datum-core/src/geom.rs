@@ -3611,6 +3611,10 @@ pub enum StubNode {
         inner: Handle,
         path_points: usize,
     },
+    /// `build_brep(desc)`: how many faces the description has.
+    Brep {
+        faces: usize,
+    },
     /// `loft(sections)` — the ordered profile-face sections blended (the stub records
     /// the section count, not the geometry).
     Loft {
@@ -4321,6 +4325,13 @@ impl GeometryBackend for StubBackend {
         }))
     }
 
+    fn build_brep(&mut self, desc: &BrepDesc) -> GeometryResult<Handle> {
+        desc.validate().map_err(GeometryError::new)?;
+        Ok(self.push(StubNode::Brep {
+            faces: desc.faces.len(),
+        }))
+    }
+
     fn import_step(&mut self, path: &std::path::Path) -> GeometryResult<(Handle, String)> {
         Ok(self.import_stub(path))
     }
@@ -4887,6 +4898,36 @@ pub(crate) fn check_dimensions(kind: &ShapeKind, span: Span) -> Result<(), Diagn
                 );
             }
             if let Some(Err(why)) = crate::gear::worm::Worm::of(kind).map(|worm| worm.check()) {
+                return reject(&why, "E0404");
+            }
+        }
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        } => {
+            finite_param(module.value, "bevel gear module", span)?;
+            finite_param(teeth.value, "bevel gear teeth", span)?;
+            finite_param(pressure_angle.value, "bevel gear pressure angle", span)?;
+            finite_param(width.value, "bevel gear width", span)?;
+            finite_param(cone_angle.value, "bevel gear cone angle", span)?;
+            if let Some(backlash) = backlash {
+                finite_param(backlash.value, "bevel gear backlash", span)?;
+            }
+            if module.value <= 0.0 || width.value <= 0.0 {
+                return reject("a bevel gear's module and width must be positive", "E0404");
+            }
+            if pressure_angle.value <= 0.0 || pressure_angle.value >= 85.0_f64.to_radians() {
+                return reject(
+                    "a bevel gear's pressure angle must be between 0° and 85°",
+                    "E0404",
+                );
+            }
+            if let Some(Err(why)) = crate::gear::bevel::BevelGear::of(kind).map(|gear| gear.check())
+            {
                 return reject(&why, "E0404");
             }
         }
@@ -7830,129 +7871,15 @@ pub fn part_measurement_digests(design: &Design) -> Vec<Option<memo::GeomDigest>
 /// P4: whether a `fuse` / `union` may be served by the persistent geometry cache.
 /// Lowering one RECORDS the placement of each member, which the discharge (obligation operands)
 /// and the assembly analyses read, and a deliverable's own unions are placed by its connectors; a
-/// compound read back from the cache records none.
-///
-/// Outside assembly unions, a `fuse` or internal cutter `union` strictly inside a single part
-/// whose inputs are unplaced and referenced by no connector, obligation, seat, FEM case, thread,
-/// ride, or assembly metadata has identical modeling-frame geometry across poses and may be
-/// cached as a unit (letting the enclosing part skip its whole subtree on a cache hit).
-fn cacheable_compound_set(
-    design: &Design,
-) -> (bool, std::collections::BTreeSet<ShapeId>, Vec<bool>) {
-    if design_is_unplaced(design) {
-        let mut pinned = std::collections::BTreeSet::new();
-        for o in &design.obligations {
-            if let Some(p) = &o.predicate {
-                pinned.insert(p.a);
-                pinned.insert(p.b);
-            }
-        }
-        return (true, pinned, Vec::new());
-    }
-
-    let mut pinned = std::collections::BTreeSet::new();
-    pinned.extend(design.manufacturing.assemblies.iter().copied());
-    if let Some(root) = design.scope_root {
-        pinned.insert(root);
-    }
-    for (&k, &v) in &design.seated {
-        pinned.insert(k);
-        pinned.insert(v);
-    }
-    for iface in &design.interfaces {
-        pinned.insert(iface.face.shape);
-        if let Some(loc) = iface.locator {
-            pinned.insert(loc);
-        }
-    }
-    for p in &design.parts {
-        if let crate::ir::PartKind::Solid(sid) = p.kind {
-            pinned.insert(sid);
-        }
-    }
-    for o in &design.obligations {
-        if let Some(p) = &o.predicate {
-            pinned.insert(p.a);
-            pinned.insert(p.b);
-        }
-    }
-    for r in &design.rides {
-        pinned.insert(r.track);
-        pinned.extend(r.links.iter().copied());
-        if let Some(idler) = r.tensioner.as_ref().and_then(|t| t.idler) {
-            pinned.insert(idler);
-        }
-        for w in &r.wheels {
-            pinned.insert(w.part);
-        }
-    }
-    for pr in &design.path_rails {
-        pinned.insert(pr.track);
-    }
-    for c in &design.fem_cases {
-        pinned.insert(c.part);
-        for f in &c.fixtures {
-            pinned.insert(f.region);
-        }
-        for f in &c.forces {
-            pinned.insert(f.region);
-        }
-    }
-    for t in &design.threads {
-        pinned.insert(t.shape);
-    }
-    for s in &design.screws {
-        pinned.insert(s.hole_shape);
-        pinned.insert(s.thread_shape);
-    }
-    pinned.extend(design.printed_leaves.keys().copied());
-    for pl in &design.places {
-        pinned.insert(pl.shape);
-        pinned.extend(pl.members.iter().copied());
-    }
-    pinned.extend(design.references.iter().copied());
-    pinned.extend(design.bought_by_group.iter().copied());
-    for &(sid, _) in &design.member_names {
-        pinned.insert(sid);
-    }
-
-    let mut has_parent = vec![false; design.shapes.len()];
-    for s in &design.shapes {
-        for &inp in &s.inputs {
-            if let Some(slot) = has_parent.get_mut(inp.0) {
-                *slot = true;
-            }
-        }
-        for t in parallel::sub_shape_targets(&s.kind) {
-            if let Some(slot) = has_parent.get_mut(t.0) {
-                *slot = true;
-            }
-        }
-    }
-
-    (false, pinned, has_parent)
-}
-
-fn is_cacheable_compound(
-    unplaced: bool,
-    pinned: &std::collections::BTreeSet<ShapeId>,
-    has_parent: &[bool],
-    compound: &crate::ir::Shape,
-) -> bool {
-    if unplaced {
-        return !compound.inputs.iter().any(|i| pinned.contains(i));
-    }
-    if compound.inputs.iter().any(|i| pinned.contains(i)) {
-        return false;
-    }
-    match compound.kind {
-        ShapeKind::Fuse => !pinned.contains(&compound.id),
-        ShapeKind::Union => {
-            has_parent.get(compound.id.0).copied().unwrap_or(false)
-                && !pinned.contains(&compound.id)
-        }
-        _ => false,
-    }
+/// compound read back from the cache records none. So only one in a design without
+/// connectors, assemblies, joints, rides or FEM cases (every member stays where it was
+/// built) whose members no obligation measures.
+fn cacheable_compound(design: &Design, compound: &crate::ir::Shape) -> bool {
+    design_is_unplaced(design)
+        && !design.obligations.iter().any(|o| {
+            o.measurements()
+                .any(|p| compound.inputs.iter().any(|&i| i == p.a || i == p.b))
+        })
 }
 
 /// Where the building of the deliverable `root` puts each input of the `union` / `fuse` shape `id`, in
@@ -8142,10 +8069,7 @@ impl<'a, B: GeometryBackend> Lowerer<'a, B> {
             asset::AssetContents::default()
         };
         let digests = backend.geom_cache_enabled().then(|| {
-            let (unplaced, pinned, has_parent) = cacheable_compound_set(design);
-            memo::content_digests(design, Some(&assets), &|c| {
-                is_cacheable_compound(unplaced, &pinned, &has_parent, c)
-            })
+            memo::content_digests(design, Some(&assets), &|c| cacheable_compound(design, c))
         });
         let boolean_digests = digests
             .as_ref()
@@ -8524,6 +8448,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 self.lower_gear(&shape.kind, span)?
             }
             ShapeKind::Worm { .. } => self.lower_worm(&shape.kind, span)?,
+            ShapeKind::BevelGear { .. } => self.lower_bevel_gear(&shape.kind, span)?,
             // W3: `sphere(d)` and the general `revolve(profile, angle, axis_offset)` —
             // validation + kernel-failure -> E-code mapping live in `crate::modeling`.
             ShapeKind::SurfacePatch { net } => {
@@ -8841,6 +8766,23 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
                 true => backend.mirror(right, 0.0, 1.0, 0.0),
                 false => Ok(right),
             }
+        };
+        build().map_err(|e| e.into_diagnostic(span))
+    }
+
+    /// A bevel gear: [`crate::gear::bevel::Drawing`].
+    fn lower_bevel_gear(&mut self, kind: &ShapeKind, span: Span) -> Result<Handle, Diagnostic> {
+        let Some(gear) = crate::gear::bevel::BevelGear::of(kind) else {
+            return Err(Diagnostic::error("this shape is no bevel gear", span).with_code("E0404"));
+        };
+        let drawing = gear.drawing();
+        let backend = &mut *self.backend;
+        let mut build = || {
+            let teeth = backend.build_brep(&drawing.teeth)?;
+            let whole = backend.build_brep(&drawing.whole)?;
+            let front = backend.build_brep(&drawing.front)?;
+            let teeth = backend.construct(BooleanOp::Intersect, &[teeth, whole])?;
+            backend.construct(BooleanOp::Cut, &[teeth, front])
         };
         build().map_err(|e| e.into_diagnostic(span))
     }
@@ -10568,7 +10510,7 @@ impl<B: GeometryBackend> Lowerer<'_, B> {
         // Collect the (pocket_node, imported_node) pairs first, so we do not hold
         // a borrow of `self.design.obligations` across the `&mut self` placement calls.
         let predicates = self.design.obligations.iter();
-        let predicates = predicates.filter_map(|ob| ob.predicate.as_ref());
+        let predicates = predicates.flat_map(|ob| ob.measurements());
         let pairs: std::collections::BTreeMap<ShapeId, ShapeId> = predicates
             .filter_map(|pred| self.design.fit_pair(pred.a, pred.b))
             .collect();
@@ -14229,6 +14171,7 @@ mod tests {
                 StubNode::ChamferIn { .. } => "chamfer_in",
                 StubNode::Sweep { .. } => "sweep",
                 StubNode::Loft { .. } => "loft",
+                StubNode::Brep { .. } => "brep",
                 StubNode::Stitch { .. } => "stitch",
                 StubNode::Thicken { .. } => "thicken",
                 StubNode::Imported { .. } => "imported",

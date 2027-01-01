@@ -1125,7 +1125,10 @@ fn a_carriage_on_a_path_takes_its_pinion_along() {
     let drag = drive.drag();
     assert_eq!(drag.rows().len(), 1);
     let rail = drag.rows()[0].joint;
-    let pinion = drive.design.rack_drives[0].pivot_joint;
+    let pinion = crate::assembly::build_graph(&drive.design).racks[0]
+        .tied()
+        .expect("both joints")
+        .pivot;
     let home = &drag.home().coordinates;
     let (low, high) = drag.range(rail).expect("a range");
     let grab = drive.grab("carriage", [0.0; 3]);
@@ -1381,4 +1384,37 @@ fn a_train_is_let_go_where_it_was_pulled_to() {
     let there = machine.set(&drag, &drag.home().coordinates, 0, f64::to_radians(370.0));
     let numbers = machine.let_go(&drag, &there.pose);
     assert!((first(&numbers) - 10.0).abs() < 1e-6, "{numbers:?}");
+}
+
+#[test]
+fn pulling_either_jaw_moves_the_other_back() {
+    let machine = alone(include_str!("../../../../examples/rack_gripper.datum"));
+    let drag = machine.drag();
+    assert_eq!(drag.rows().len(), 1);
+    let home = drag.home();
+    for (name, other) in [("left", "right"), ("right", "left")] {
+        let grab = machine.grab(name, [0.0; 3]);
+        let to = sight([1.5, 0.0, 0.0], ABOVE);
+        let moved = machine.pull(&drag, &home.coordinates, &grab, &to);
+        assert_eq!(moved.end, End::Reached);
+        let opposite = machine.grab(other, [0.0; 3]);
+        assert!((point(&moved.pose, &opposite)[0] + 1.5).abs() < 0.05);
+        assert!(!machine.let_go(&drag, &moved.pose).other_side);
+    }
+}
+
+#[test]
+fn pose_of_rejects_an_unreachable_rack() {
+    let machine = alone(include_str!("../../../../examples/rack_gripper.datum"));
+    let drag = machine.drag();
+    let mut q = drag.home().coordinates.clone();
+    for sign in [-1.0, 1.0] {
+        q[0][0] = sign;
+        let pose = drag.pose_of(&q).expect("at the stops");
+        assert!((pose.coordinates[2][0] - 6.0 * sign).abs() < 1e-9);
+        // 1.01 rad at r = 6 mm asks each jaw for 6.06 mm.
+        q[0][0] = 1.01 * sign;
+        assert!(matches!(drag.pose_of(&q), Err(Refused::NoPose)));
+        assert!(drag.let_go(&q, &BTreeMap::new()).is_err());
+    }
 }
