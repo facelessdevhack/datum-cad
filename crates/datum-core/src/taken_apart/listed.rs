@@ -83,7 +83,7 @@ impl Written {
         let made_from: Vec<ShapeId> = made_from.copied().collect();
         let is_inside = crate::seating::construction_of(design, &made_from);
         let on_source = |o: &Obligation| {
-            let geometry = o.predicate.as_ref().filter(|p| {
+            let geometry = o.measurements().filter(|p| {
                 let apart = [
                     Metric::Clearance,
                     Metric::Interference,
@@ -91,11 +91,13 @@ impl Written {
                 ];
                 apart.contains(&p.metric) || p.metric.is_physical()
             });
-            geometry.is_some_and(|p| {
-                let of: Vec<ShapeId> = [p.a, p.b].into_iter().flat_map(leaves).collect();
-                let is_part = |leaf: &ShapeId| members.contains(leaf) && !is_inside[leaf.0];
-                !of.iter().all(is_part) || of.iter().all(|leaf| !moved.contains(leaf))
-            })
+            let mut geometry = geometry.peekable();
+            geometry.peek().is_some()
+                && geometry.all(|p| {
+                    let of: Vec<ShapeId> = [p.a, p.b].into_iter().flat_map(leaves).collect();
+                    let is_part = |leaf: &ShapeId| members.contains(leaf) && !is_inside[leaf.0];
+                    !of.iter().all(is_part) || of.iter().all(|leaf| !moved.contains(leaf))
+                })
         };
         design.obligations.iter().map(on_source).collect()
     }
@@ -107,7 +109,7 @@ impl Written {
         for predicate in design
             .obligations
             .iter_mut()
-            .filter_map(|o| o.predicate.as_mut())
+            .flat_map(|o| o.measurements_mut())
         {
             predicate.a = self.shape(predicate.a);
             predicate.b = self.shape(predicate.b);
@@ -1287,7 +1289,7 @@ fn those_meant(
 /// Let `new` have what names a shape by its id.
 fn rename(design: &mut Design, mut new: impl FnMut(&mut ShapeId)) {
     let predicates = design.obligations.iter_mut();
-    for predicate in predicates.filter_map(|o| o.predicate.as_mut()) {
+    for predicate in predicates.flat_map(|o| o.measurements_mut()) {
         new(&mut predicate.a);
         new(&mut predicate.b);
         predicate

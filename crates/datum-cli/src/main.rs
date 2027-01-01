@@ -2308,10 +2308,16 @@ fn run_verify(file: &Path, fem: bool, motion: bool) -> ExitCode {
     let unswept = |scoped: &_, graph: &_| !spring_report::measured_at_all(scoped, graph);
     if let Some(motions) = datum_core::motion_check::position::motions_text(design, &roots, unswept)
     {
-        report::line(format_args!(
-            "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
-             `datum assembly` sweeps it."
-        ));
+        if design.obligations.iter().any(|o| o.always()) {
+            report::line(format_args!(
+                "NOT CHECKED: other collisions during the motion of {motions}. `datum assembly` checks the whole machine."
+            ));
+        } else {
+            report::line(format_args!(
+                "NOT CHECKED: the motion of {motions}. `datum verify` measures the machine as built; \
+                 `datum assembly` sweeps it."
+            ));
+        }
     }
     code
 }
@@ -2757,6 +2763,7 @@ fn run_assembly(
     // Known before anything is built. (Said with the other requirements, below.)
     let misplaced = writes && placed(design, &roots).has_hard_failure();
     let mut code = ExitCode::SUCCESS;
+    let mut motions = MotionTable::new();
     let mut ways = Vec::new();
     let mut open = Vec::new();
     for (i, t) in targets.iter().enumerate() {
@@ -2815,6 +2822,7 @@ fn run_assembly(
             t.root,
             (&all_joints, &all_orders),
         );
+        let mut swept = None;
         let ((c, points), seen) = verdict_cache::run(unit.flatten().as_ref(), || {
             let _prefill = verdict_cache::Prefill::install(prefill);
             let mut seen = Vec::new();
@@ -2825,7 +2833,7 @@ fn run_assembly(
                 joints,
                 (&orders, orders.index(t.root).unwrap_or(usize::MAX)),
                 (i == 0, support),
-                (asked, &mut seen),
+                (asked, &mut seen, &mut swept),
             );
             // Part of what the cache records and shows again.
             report::omitted();
@@ -2834,8 +2842,21 @@ fn run_assembly(
         open.extend(points);
         code = combine_exit(code, c);
         ways.extend(seen);
+        if design.obligations.iter().any(|o| o.always()) {
+            if let (Some(root), Some(report)) = (t.root, swept) {
+                motions.insert(root, std::sync::Arc::new(report));
+            }
+        }
     }
-    if let Some(measured) = requirements(design, &source, fem, &roots, digest.as_ref(), &ways) {
+    if let Some(measured) = requirements(
+        design,
+        &source,
+        fem,
+        &roots,
+        digest.as_ref(),
+        &ways,
+        motions,
+    ) {
         if code != ExitCode::SUCCESS {
             // The last word is not that of the requirements alone.
             report::error("the assembly itself did not pass its checks (above)");
@@ -2852,6 +2873,11 @@ fn run_assembly(
     UNDECIDED.spring_exit(beside_a_write(status_exit(support), code))
 }
 
+type MotionTable = std::collections::BTreeMap<
+    datum_core::ir::ShapeId,
+    std::sync::Arc<datum_core::motion_check::MotionReport>,
+>;
+
 /// The design's own requirements, measured as `datum verify` measures them. (Those on forces are
 /// judged with the springs: [`spring_report::force_obligations`].) Kept by the verdict cache
 /// unless a FEM run is part of it. `None`: there are none.
@@ -2862,6 +2888,7 @@ fn requirements(
     roots: &[datum_core::ir::ShapeId],
     digest: Option<&verdict_cache::Digest>,
     ways: &[gaps::Way],
+    motions: MotionTable,
 ) -> Option<ExitCode> {
     let measured_here = |o| !datum_core::discharge::is_spring_metric(o);
     if !design.obligations.iter().any(measured_here) {
@@ -2873,7 +2900,17 @@ fn requirements(
     Some(verdict_cache::run(unit.flatten().as_ref(), || {
         let t_phase = datum_core::profile::Stamp::now();
         let within = Within::Assembly;
-        let code = discharge_remaining_obligations(design, source, within, fem, roots, ways);
+        let code = discharge_after_spring_gate(design, |design| {
+            #[cfg(feature = "occt")]
+            {
+                discharge_measured(design, source, within, fem, (roots, ways), None, motions)
+            }
+            #[cfg(not(feature = "occt"))]
+            {
+                let _ = motions;
+                discharge_obligations(design, source, within, fem, roots, ways)
+            }
+        });
         datum_core::ride_assembly::note("assembly: the requirements", t_phase);
         code
     }))
@@ -2964,7 +3001,11 @@ fn assemble_deliverable(
     joints: datum_core::joint::JointReport,
     (orders, index): (&mounting_pose::Orders<'_>, usize),
     (first, force): (bool, datum_core::discharge::Status),
-    (asked, ways): (machine::Asked<'_>, &mut Vec<gaps::Way>),
+    (asked, ways, swept): (
+        machine::Asked<'_>,
+        &mut Vec<gaps::Way>,
+        &mut Option<datum_core::motion_check::MotionReport>,
+    ),
 ) -> ExitCode {
     use datum_core::assembly::{build_graph, instructions, solve};
     let output = asked.step.map(|(out, _)| out);
@@ -3115,6 +3156,7 @@ fn assemble_deliverable(
             (first, force),
             jobs,
             ways,
+            swept,
         )
     })
 }
@@ -3251,6 +3293,7 @@ fn report_checks(
     (first, force): (bool, datum_core::discharge::Status),
     jobs: CheckJobs<'_>,
     ways: &mut Vec<gaps::Way>,
+    swept: &mut Option<datum_core::motion_check::MotionReport>,
 ) -> ExitCode {
     let Deliverable {
         design,
@@ -3367,11 +3410,12 @@ fn report_checks(
 
     // (MECHANISMS) The motion check: every declared range swept with the loops solved at
     // every sample; no two parts may collide anywhere along it, no joint leave its range.
-    let motion = settled_motion.or_else(|| {
+    *swept = settled_motion.or_else(|| {
         let unsettled = || motion_check(check, design, graph, side, steps);
         has_motion.then(|| unsettled_motion.unwrap_or_else(unsettled))
     });
-    if let Some(r) = &motion {
+    let motion = &*swept;
+    if let Some(r) = motion {
         print_teeth(design, graph, r, source);
         ways.extend(print_motion(design, graph, r, asked.number));
     }
@@ -5900,6 +5944,27 @@ fn discharge_obligations_with_backend(
     (roots, ways): (&[datum_core::ir::ShapeId], &[gaps::Way]),
     backend: Option<&mut datum_occt::OcctBackend>,
 ) -> ExitCode {
+    discharge_measured(
+        design,
+        source,
+        within,
+        fem,
+        (roots, ways),
+        backend,
+        MotionTable::new(),
+    )
+}
+
+#[cfg(feature = "occt")]
+fn discharge_measured(
+    design: &datum_core::ir::Design,
+    source: &SourceMap,
+    within: Within,
+    fem: bool,
+    (roots, ways): (&[datum_core::ir::ShapeId], &[gaps::Way]),
+    backend: Option<&mut datum_occt::OcctBackend>,
+    motions: MotionTable,
+) -> ExitCode {
     use datum_core::discharge::Status;
     if design.obligations.is_empty() {
         return nothing_to_discharge(design, source, roots);
@@ -5916,6 +5981,7 @@ fn discharge_obligations_with_backend(
     // FEM obligations run only with `--fem` (decision D5); otherwise each is
     // INDETERMINATE "FEM obligations not run (datum simulate or --fem)".
     let opts = datum_core::discharge::DischargeOptions {
+        motions,
         fem: fem.then(simulate::fem_run_options),
         ..datum_core::discharge::DischargeOptions::on_emitted(roots.to_vec())
     };

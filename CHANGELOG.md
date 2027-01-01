@@ -4,7 +4,7 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.55.0.0] - 2027-01-01
+## [0.57.0.0] - 2027-01-01
 
 ### Added
 
@@ -19,6 +19,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
 - A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+
+## [0.55.0.0] - 2027-01-01
+
+### Added
+
+- An `obligation` can calculate with several measurements of clearance, interference, volume, mass and weight,
+  for example `volume(a) / volume(b) >= 1.5`. Each measurement keeps its own error band, and `--json` lists them
+  with the bounds of the result.
+- `always(…)` asks a requirement over the whole motion, also against fixed `reference(…)` walls outside the
+  machine. The report says whether the gap is proven or only tested at the positions, and names the combinations
+  of drives that were not covered.
 
 ## [0.54.0.0] - 2027-01-01
 
