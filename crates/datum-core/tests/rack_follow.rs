@@ -296,16 +296,70 @@ fn a_rack_drive_may_stand_before_the_pivot() {
     assert!((turn(&at[2]) - 2.0).abs() < 1e-9, "{:?}", at[2]);
 }
 
-// Value: protects=no force is settled in a machine whose rack does not carry it to the pinion's shaft; fails_when=a load
-// beside a rack on a plain rail is settled as if the pinion stood free (#699); why_new=such racks are new; seam=pipeline
+fn loaded(
+    source: &str,
+    overrides: &[(usize, usize, f64)],
+) -> datum_core::spring_statics::Equilibrium {
+    let report = compile(source);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let graph = build_graph(&design);
+    datum_core::spring_statics::solve(&design, &graph, overrides)
+        .expect("settled")
+        .expect("the load belongs to this assembly")
+}
+
+fn effort(eq: &datum_core::spring_statics::Equilibrium, joint: usize, want: f64) {
+    let got = eq
+        .drivers
+        .iter()
+        .find(|d| d.joint == joint)
+        .and_then(|d| d.effort.value())
+        .expect("unique drive effort");
+    assert!((got - want).abs() < 1e-5, "joint {joint}: {got} vs {want}");
+}
+
+fn loaded_carriage(guide: &str, at: &str) -> String {
+    carried(guide, "load(b, (-10N,0N,0N)); obligation(drive_torque(axle,hub) <= 51N*1mm,fdm);")
+        .replace("pivot(provide(sled.post, Seat { d: 2mm }, pin(station(8))), provide(pinion.hub, Seat { d: 2.4mm }, hole(station(8))));",
+                 &format!("let axle = provide(sled.post, Seat {{ d: 2mm }}, pin(station(8)));
+                    let hub = provide(pinion.hub, Seat {{ d: 2.4mm }}, hole(station(8)));
+                    pivot(axle,hub{at});"))
+}
+
 #[test]
-fn forces_beside_a_rack_on_a_plain_rail_are_refused() {
-    let load = "load(provide(pinion.pressed, Seat { d: 2.4mm }, hole(station(8))), (0N, 0N, -5N));";
-    let why = refused(&carried("rail(a, b, -15mm, 15mm);", load), "E0841").message;
-    assert!(
-        why.contains("a `load` in an assembly with a `rack_drive`"),
-        "{why}"
+fn rack_load_on_a_rail_and_two_round_slides() {
+    let slides = "slide(a,b,-15mm,15mm,5mm);
+        slide(provide(base.rod, Rod { d: 4mm }, along(0mm,-20mm,0mm)),
+              provide(sled.eye, Rod { d: 4.6mm }, wide(0mm,-20mm,0mm)), -15mm,15mm);";
+    for (guide, pivot) in [("rail(a,b,-15mm,15mm,5mm);", 1), (slides, 2)] {
+        let eq = loaded(&loaded_carriage(guide, ""), &[]);
+        // ds/dφ = +5 mm on the upper rack. The opposing load is -10 N.
+        effort(&eq, 0, 10.0);
+        effort(&eq, pivot, 50.0);
+        assert!((eq.pose.coords[pivot][0] - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_pinion_holds_a_carriage_load() {
+    let src = loaded_carriage("rail(a,b,-5mm,5mm);", ", -1rad, 1rad, 0.2rad");
+    for q in [-1.0, 0.2, 1.0] {
+        let eq = loaded(&src, &[(1, 0, q)]);
+        effort(&eq, 1, 50.0);
+        assert!((eq.solved.placement(1).expect("sled").trans[0] - 5.0 * q).abs() < 1e-8);
+    }
+}
+
+#[test]
+fn a_pinion_couple_reaches_the_plain_rail() {
+    // At 5 mm radius a -50 N·mm couple needs a +10 N carriage hold.
+    let src = carried(
+        "rail(a,b,-15mm,15mm,5mm);",
+        "load(provide(pinion.pressed, Seat { d: 2.4mm }, hole(station(8))),
+              (0N,0N,0N),(0N*1mm,0N*1mm,-50N*1mm));",
     );
+    effort(&loaded(&src, &[]), 0, 10.0);
 }
 
 fn jaws(pivot: &str, top: &str, bottom: &str) -> String {
@@ -381,7 +435,7 @@ fn curved_carriage_comes_back_to_the_same_station() {
     assert!(invalid.coords.iter().flatten().all(|v| v.is_finite()));
 }
 
-fn idler_jaws(top:&str) -> String {
+fn idler_jaws(top: &str) -> String {
     jaws("", top, "-6mm, 6mm")
         .replace("(-6.2mm, 6mm)", "(-12.2mm, 6mm)")
         .replace("(1, 0), 5mm, 95mm", "(1, 0), 39.2mm, 95mm")
@@ -405,7 +459,7 @@ fn idler_jaws(top:&str) -> String {
 fn an_idler_links_two_carriages() {
     // 12 : 16 : 24 with two external contacts. The last pinion turns +1/2 rad
     // and carries its lower rack +12/2 mm when the upper one goes -6 mm.
-    let source=idler_jaws("-6mm, 6mm, -6mm");
+    let source = idler_jaws("-6mm, 6mm, -6mm");
     let at = placed(&source);
     assert!((turn(&at[4]) + 0.75).abs() < 1e-9);
     assert!((turn(&at[5]) - 0.5).abs() < 1e-9);
@@ -574,6 +628,53 @@ fn a_rack_driven_guides_turns_reach_the_next_gear() {
         );
     }
     assert!(ratios.iter().all(|(j, _)| *j != 3));
+}
+
+#[test]
+fn a_pinion_holds_one_or_both_loaded_jaws() {
+    let src = jaws(", -1rad, 1rad, 0.25rad", "-6mm, 6mm", "-6mm, 6mm");
+    let top = "load(provide(upper.tip, Rod { d: 4mm }, guide),(10N,0N,0N));";
+    let bottom = "load(provide(lower.tip, Rod { d: 4mm }, guide),(-10N,0N,0N));";
+    for (a, b, torque) in [(top, bottom, 120.0), (top, "", 60.0), ("", bottom, 60.0)] {
+        let source = src.replace("emit assembly", &format!("{a} {b} emit assembly"));
+        // Upper moves -6 mm/rad, lower +6. Each load does -60 N·mm/rad of work.
+        let eq = loaded(&source, &[]);
+        effort(&eq, 0, torque);
+        assert!((eq.pose.coords[1][0] + 1.5).abs() < 1e-9);
+        assert!((eq.pose.coords[2][0] - 1.5).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn sliding_helical_gear_transmits_work_to_the_rack_pinion() {
+    // q_mid = -16/24 q_first + u tan(15°)/12, u = -5 q_pinion.
+    // A +120 N·mm couple takes +80 on first and +50 tan(15°) on pinion.
+    for order in [[4, 0, 1, 2, 3], [3, 2, 1, 0, 4]] {
+        let src = axial_jaw(order, "-4mm, 4mm", "-0.6rad, 0.6rad, -0.2rad")
+            .replace("-1rad, 1rad);", "-1rad, 1rad, 0rad);")
+            .replace(
+                "return assembly",
+                "load(provide(mid.tip, Seat { d: 4mm }, y),
+                  (0N,0N,0N),(120N*1mm,0N*1mm,0N*1mm)); return assembly",
+            );
+        let joint = |i| order.iter().position(|&k| k == i).expect("joint");
+        let eq = loaded(&src, &[]);
+        effort(&eq, joint(1), 80.0);
+        effort(&eq, joint(4), 50.0 * 15f64.to_radians().tan());
+        assert!((eq.pose.coords[joint(0)][0] - 1.0).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn a_load_on_one_jaw_reaches_the_other_through_the_pinion() {
+    let source = jaws("", "-6mm, 6mm, -2mm", "-6mm, 6mm").replace(
+        "emit assembly",
+        "load(provide(lower.tip, Rod { d: 4mm }, guide),(-10N,0N,0N)); emit assembly",
+    );
+    let eq = loaded(&source, &[]);
+    // One mm of the upper jaw gives -1 mm of the lower one.
+    effort(&eq, 1, -10.0);
+    assert!((eq.pose.coords[2][0] - 2.0).abs() < 1e-8);
 }
 
 fn coupled_jaws(pivot: &str, top: &str, other: &str) -> String {
@@ -758,6 +859,89 @@ fn the_table_after_a_curved_rack_keeps_its_corner_and_bound() {
             .any(|&(j, _, hi)| j == 2 && (hi - 4.).abs() < 1e-6)));
 }
 
+/// The carriage of `path_rail_drive` on its bent track, its pinion turned by a slider (joint 2) as `swing` says.
+fn swung_carriage(more: &str) -> String {
+    let source = include_str!("../../../examples/path_rail_drive.datum")
+        .replace("    pivot(provide(carriage.post", "    let turn = pivot(provide(carriage.post")
+        .replace("return assembly(t.part, carriage, pinion, cap, stop);", &format!("
+    let mark = cylinder(1mm, 1mm, datum_z());
+    let tip = box(1mm, 2mm, 3mm);
+    let probe = rail(provide(t.part.g, Seat {{ d: 1mm }}, mark), provide(tip.b, Seat {{ d: 2mm }}, mark), -3mm, 3mm, 1mm);
+    couple(probe, turn, swing);
+    {more}
+    return assembly(t.part, carriage, pinion, cap, stop, tip);"));
+    format!("fn swing(x: Length) -> Angle {{ let t = x / 6mm; return 4rad * t * t; }} {source}")
+}
+
+#[test]
+fn a_function_sends_a_carriage_round_a_bend_and_back_between_equal_ends() {
+    let r = compile(&swung_carriage(""));
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.expect("design");
+    let g = build_graph(&d);
+    let place = |x: f64| {
+        let pose = datum_core::mechanism::solve_pose(&d, &g, &[(2, 0, x)]);
+        assert!(pose.reached(), "{pose:?}");
+        pose.coords[0][0]
+    };
+    // The pinion turns 1 rad and back, its rack rolls 6 mm: the carriage ends where it began.
+    let run = (place(3.0) - place(0.0)).abs();
+    assert!(
+        (place(3.0) - place(-3.0)).abs() < 1e-9 && run > 3.0,
+        "{run}"
+    );
+    let boxes = vec![
+        Some(datum_core::geom::BBox {
+            min: [-10.; 3],
+            max: [10.; 3]
+        });
+        g.parts.len()
+    ];
+    let bound = |ends| datum_core::motion_check::test_travel_bound(&d, &g, &boxes, 2, [1, 0], ends);
+    let there_and_back = bound([-3.0, 3.0]);
+    assert!(
+        there_and_back.is_none_or(|x| x >= 2.0 * run - 1e-6),
+        "{there_and_back:?} for {run} mm each way"
+    );
+    // A stretch on one side of the turning point has a bound.
+    assert!(
+        bound([1.0, 2.0]).is_some_and(|x| x.is_finite() && x >= (place(2.0) - place(1.0)).abs())
+    );
+}
+
+#[test]
+fn a_load_on_a_bent_track_reaches_the_slider_through_rack_and_function() {
+    let source =
+        swung_carriage("load(provide(carriage.pull, Seat { d: 4mm }, frame), (3N, -4N, 12N));");
+    let r = compile(&source);
+    assert!(r.accepted(), "{:?}", r.diagnostics);
+    let d = r.design.expect("design");
+    let g = build_graph(&d);
+    // Where the load acts is read off the poses, so this work does not use the slopes of the balance.
+    let site = d.applied_loads[0].site.interface;
+    let site = datum_core::assembly::interface_member_frame(&d, site, g.parts[1].shape);
+    let site = site.expect("readable").expect("located").trans;
+    let work = |x: f64| {
+        let pose = loaded(&source, &[(2, 0, x)]).solved;
+        let at = pose.placement(1).expect("placed").apply(site);
+        at[0] * 3.0 - at[1] * 4.0 + at[2] * 12.0
+    };
+    for x in [-2.5_f64, 0.0, 0.7, 2.0] {
+        let want = -(work(x + 1e-4) - work(x - 1e-4)) / 2e-4;
+        let got = loaded(&source, &[(2, 0, x)]);
+        let drive = got
+            .drivers
+            .iter()
+            .find(|e| e.joint == 2)
+            .expect("the slider");
+        let got = drive.effort.value().expect("unique");
+        assert!(
+            (got - want).abs() < 1e-4 * want.abs().max(1.0),
+            "{x} mm: {got} N, {want} N"
+        );
+    }
+}
+
 #[test]
 fn the_prescribed_idler_turns_both_pinions() {
     // At 1 mm, the 16-tooth idler turns -0.75 rad. The 12- and 24-tooth pinions
@@ -769,9 +953,9 @@ fn the_prescribed_idler_turns_both_pinions() {
         let input=rail(provide(base.guide,Rod {d:4mm},guide),provide(tip.eye,Rod {d:4.6mm},guide),-1mm,1mm,1mm);
         couple(input,idler,-0.75rad/1mm);
         emit assembly(base, pinion, upper, lower, mid, last, tip);"#);
-    let at=placed(&s);
-    assert!((turn(&at[1])-1.).abs()<1e-8 && (turn(&at[5])-0.5).abs()<1e-8);
-    assert!((at[2].trans[0]+6.).abs()<1e-8 && (at[3].trans[0]-6.).abs()<1e-8);
+    let at = placed(&s);
+    assert!((turn(&at[1]) - 1.).abs() < 1e-8 && (turn(&at[5]) - 0.5).abs() < 1e-8);
+    assert!((at[2].trans[0] + 6.).abs() < 1e-8 && (at[3].trans[0] - 6.).abs() < 1e-8);
 }
 
 fn formula_jaws() -> String {
@@ -781,17 +965,32 @@ fn formula_jaws() -> String {
 }
 
 #[test]
-fn a_pulled_rack_can_lead_a_formula_but_not_transmit_its_load() {
+fn a_pulled_rack_leads_a_formula_and_carries_its_load() {
     // At 0.5 rad the rack travels 3 mm and the probe twice that far.
     let source = formula_jaws();
     let at = placed(&source);
     assert!((at[4].trans[0] - 6.).abs() < 1e-8);
     let load = "load(provide(tip.pressed, Rod { d: 4.6mm }, guide), (-100N, 0N, 0N));";
-    let why = refused(&with_law(source, load), "E0841").message;
-    assert!(
-        why.contains("rack_drive") && why.contains("couple") && why.contains("force"),
-        "{why}"
+    // 6 mm/rad of the rack, twice that of the probe, against 100 N.
+    let eq = loaded(&with_law(source, load), &[]);
+    effort(&eq, 0, 1200.0);
+    assert!(eq.geared && eq.coupled);
+}
+
+#[test]
+fn a_function_on_a_pinion_carries_the_loads_of_both_racks() {
+    let source = with_law(
+        coupled_jaws("", "-6mm,6mm", "-4mm,4mm,2mm"),
+        "couple(probe, shaft, swing);
+         load(provide(upper.tip, Rod { d: 4mm }, guide),(10N,0N,0N));
+         load(provide(lower.tip, Rod { d: 4mm }, guide),(-10N,0N,0N));",
     );
+    let source =
+        format!("fn swing(x: Length) -> Angle {{ let t=x/4mm; return 1rad*t*t; }} {source}");
+    // d(turn)/dx = 2x/16 rad/mm². The racks go ∓6 mm/rad, each against 10 N. At 0 the function stands still.
+    for x in [2.0, -2.0, 0.0, 4.0] {
+        effort(&loaded(&source, &[(3, 0, x)]), 3, 120.0 * x / 8.0);
+    }
 }
 
 #[test]

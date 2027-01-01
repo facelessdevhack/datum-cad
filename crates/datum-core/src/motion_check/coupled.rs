@@ -240,8 +240,7 @@ impl<'a> Curves<'a> {
                 let Some(Bounds { value: v, .. }) = self.enclose(m, a, b) else {
                     return true;
                 };
-                let Some((lo, hi)) = design.motion_coordinate(m.slot(design)).range
-                else {
+                let Some((lo, hi)) = design.motion_coordinate(m.slot(design)).range else {
                     return false;
                 };
                 let outside = |x| super::outside(x, (lo, hi));
@@ -314,7 +313,7 @@ impl Curves<'_> {
                 } else {
                     let mut rates = crate::mechanism::drawn(self.design);
                     *rates.get_mut(input.joint)?.get_mut(input.component)? = 1.;
-                    let rate = c.tangent(self.design, &self.base, &rates)?;
+                    let (rate, _) = c.tangent(self.design, &self.base, &rates, false)?;
                     Bounds {
                         value,
                         slope: Interval::point(rate),

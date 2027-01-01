@@ -4,7 +4,65 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
-## [0.52.0.0] - 2026-12-31
+## [0.57.0.0] - 2027-01-01
+
+### Added
+
+- **Springs, loads and drive torque act through gears and racks.** An assembly with a `gear_drive`, or a `rack_drive` beside a
+  `rail` or `slide`, was refused with `E0841`. Now `drive_torque` and `drive_force` give the holding effort through gear trains,
+  planetary gears, worms, bevel gears and racks, and a machine with springs comes to rest where all parts of the train are
+  in balance. A 20-tooth gear holding a 60-tooth gear against 300 N·mm needs 100 N·mm. Friction is not counted, and a worm
+  gets no credit for holding itself.
+- Still refused with `E0841`: a linkage loop that holds a joint of the train, and a second hold on a following shaft.
+
+### Changed
+
+- **The shape of every gear changes.** `spur_gear` and `helical_gear` have smooth involute flanks, circular tips and the
+  rounded root that the ISO 53 rack (corner radius 0.38 modules at 20°) cuts, in place of polygons. Tip and root radius
+  stay. Below about 17 teeth at 20° the root is now undercut, and the contact ratio counts only the flank that is left.
+  The teeth of a helical gear follow a true screw sweep: tip diameter and play are the same over the whole width, and
+  the limit on how far they turn is gone (#702, #707). STEP files of gears are much smaller.
+- **Ring gears have shorter tips**, so that the rounded root of a planet clears them: 60 teeth at 20° now end 0.87
+  modules inside the pitch circle, not 1. Gaps and measured numbers of machines with gears or racks differ.
+- Racks have rounded gaps, straight bevel teeth follow the spherical involute on their cones, and the assembly check
+  reads the flanks that are left on the finished parts.
+- **If you have printed gears already:** module, tooth count, pressure angle, tip and root radius of outer gears are
+  unchanged. Ring tips printed before stand 0.13 modules farther in (60 teeth) than the new design; a new planet
+  beside an old ring was not checked. Print both again.
+
+### Fixed
+
+- **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
+- A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+- A gear whose flanks are cut off along their curve (by a turned-down tip, for example) is a valid body again where
+  datum passes the exact shape on: bodies for Fusion and the Python B-rep. The edges of such a face did not fit its surface.
+
+## [0.56.0.0] - 2027-01-01
+
+### Added
+
+- `Face` can be written as the type of a parameter, a result, a struct field and a list element, so you can pass located interfaces to your own functions.
+- `import "std/links";` gives `links::hinge_pin`. The module is part of the program; a `std/links` of your own project comes first.
+- `datum help std/links` prints the helpers. `datum help` also answers for mechanisms that have no builtin, such as cam, belt, leadscrew or scissor lift.
+- The Python `AssemblyReport` has `joints`, `bodies`, `motions`, `held` and `poses(n)`, with the same records as `datum assembly --json`.
+
+### Fixed
+
+- A file in an imported folder that points outside the project is refused with `E0389` before it is read.
+- In Python, the assembly checks and `datum assembly` check the same single parts of a moved group.
+
+## [0.55.0.0] - 2027-01-01
+
+### Added
+
+- An `obligation` can calculate with several measurements of clearance, interference, volume, mass and weight,
+  for example `volume(a) / volume(b) >= 1.5`. Each measurement keeps its own error band, and `--json` lists them
+  with the bounds of the result.
+- `always(…)` asks a requirement over the whole motion, also against fixed `reference(…)` walls outside the
+  machine. The report says whether the gap is proven or only tested at the positions, and names the combinations
+  of drives that were not covered.
+
+## [0.54.0.0] - 2027-01-01
 
 ### Added
 
@@ -16,14 +74,26 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 - `datum assembly` still searches by default. After an order it found, it prints a `steps: [...]` line you can paste. A function you wrote called `way` keeps its meaning.
 
-## [0.51.0.0] - 2026-12-31
+## [0.52.0.0] - 2026-12-31
 
 ### Added
 
-- `Face` can be written as the type of a parameter, a result, a struct field and a list element, so you can pass located interfaces to your own functions.
-- `import "std/links";` gives `links::hinge_pin`. The module is part of the program; a `std/links` of your own project comes first.
-- `datum help std/links` prints the helpers. `datum help` also answers for mechanisms that have no builtin, such as cam, belt, leadscrew or scissor lift.
-- The Python `AssemblyReport` has `joints`, `bodies`, `motions`, `held` and `poses(n)`, with the same records as `datum assembly --json`.
+- **Bevel gears.** `bevel_gear(module, teeth, pressure_angle, width, cone_angle [, backlash])` is a gear with straight
+  teeth for shafts that meet, its cone's tip at the origin. `gear_drive` takes two of them: `datum check` compares apex,
+  cone distance, module, pressure angle, the two cone angles and the phase, and `datum assembly` looks at the finished
+  teeth, sweeps them and finds the mounting order. A stop counts only while the teeth hold each other with either gear
+  anywhere its shaft lets it slide: give both shafts stops on both sides, or the result is INDETERMINATE. New example `bevel_differential.datum`: an open differential of four gears.
+- Bevel gears need a contact ratio of at least 1 (spur pairs may lag a little below that, bevel gears are not shown to).
+
+### Changed
+
+- **Machines with gears are swept faster, with the same report.** Between two poses the motion check now uses how the
+  two gears roll, instead of the farthest corner of their boxes. A part that touches its stop is found on the collision
+  meshes first.
+
+## [0.51.0.0] - 2026-12-31
+
+### Added
 
 - **A rack on a plain rail.** `rack_drive` works with a straight rack beside a `rail`, or a `slide` that a second guide keeps from turning. Either part may
   move: the pinion past the rack, or the rack past the pinion.
@@ -55,9 +125,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   on a short way (v0.49.0.0).
 - The play of a pin in its bore is measured close to the wall: a pin of 3 mm in a bore of 3.2 mm counted 0.5 mm of play to each side instead of 0.1 mm.
 - Two stages made from the same rack and gear, each with its own parts and `rack_drive`, are two machines.
-
-- A file in an imported folder that points outside the project is refused with `E0389` before it is read.
-- In Python, the assembly checks and `datum assembly` check the same single parts of a moved group.
 
 ## [0.50.1.0] - 2026-12-31
 

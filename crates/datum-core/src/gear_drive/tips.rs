@@ -41,6 +41,8 @@ pub(crate) struct Body {
     z: [f64; 2],
     /// By height and tooth, each from half a pitch before its middle to half a pitch behind it, taken back to height 0.
     out: Vec<Vec<[f32; ANGLES]>>,
+    /// Transverse envelope over all heights where the root turns back.
+    undercut: Option<crate::gear::roll::Outline>,
 }
 
 impl Body {
@@ -49,6 +51,7 @@ impl Body {
         Body {
             z,
             out: vec![teeth; SLABS],
+            undercut: None,
         }
     }
 
@@ -82,6 +85,18 @@ impl Body {
         let Some(z) = z else {
             return body;
         };
+        if gear.worm.is_none()
+            && crate::gear::smooth::Flank::new(gear.form).is_ok_and(|f| f.undercut())
+        {
+            let room = super::section::Room {
+                heights: z,
+                radii: [
+                    (gear.pitch_radius() - 2.0 * gear.module).max(0.0),
+                    f64::INFINITY,
+                ],
+            };
+            body.undercut = Some(super::section::outline(gear, mesh, at, &room));
+        }
         let corners: Vec<[f64; 5]> = (mesh.positions.iter())
             .map(|p| own.apply(*p))
             .map(|[x, y, h]| [0.0, 0.0, h, x, y])
@@ -132,6 +147,7 @@ impl Body {
         Body {
             z: self.z,
             out: self.out.iter().map(all).collect(),
+            undercut: self.undercut.clone(),
         }
     }
 
@@ -167,7 +183,10 @@ impl Body {
         };
         let like = |a: usize, b: usize| {
             let mut slabs = self.out.iter();
-            slabs.all(|s| under(&s[a], &s[b]) && under(&s[b], &s[a]))
+            self.undercut
+                .as_ref()
+                .is_none_or(|outline| outline.same_tooth(a, b))
+                && slabs.all(|s| under(&s[a], &s[b]) && under(&s[b], &s[a]))
         };
         let mut kinds: Vec<usize> = Vec::new();
         for tooth in 0..teeth {
@@ -185,13 +204,12 @@ fn edge(gear: &Gear, teeth: &mut [[f32; ANGLES]], [p, q]: [[f64; 3]; 2]) {
     let cell = TAU / all as f64;
     let polar = |t: f64| {
         let [x, y, z] = [0, 1, 2].map(|i| p[i] + t * (q[i] - p[i]));
-        let section = gear.section(z);
-        [y.atan2(x) - section.turn, x.hypot(y) / section.scale]
+        [y.atan2(x) - gear.turn_at(z), x.hypot(y)]
     };
     // Straight in the part, bent when the teeth are taken back: in steps of a small turn.
     let round =
         |a: [f64; 3], b: [f64; 3]| (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
-    let spans = round(p, q).abs() + (gear.section(q[2]).turn - gear.section(p[2]).turn).abs();
+    let spans = round(p, q).abs() + (gear.turn_at(q[2]) - gear.turn_at(p[2])).abs();
     let steps = (spans / 0.02).ceil().clamp(1.0, 1e4);
     let mut before = polar(0.0);
     for k in 1..=steps as usize {
@@ -250,9 +268,8 @@ struct Point {
     kinds: [usize; 2],
     tip: f64,
     s: f64,
-    /// In the mate: the slab of its [`Body`], the distance from the axis (as built, and taken back to height 0) and the angle.
+    /// In the mate: the slab of its [`Body`], the distance from the axis and the angle at height 0.
     slab: usize,
-    near: f64,
     r: f64,
     angle: f64,
 }
@@ -328,9 +345,13 @@ impl Rolling {
             let there = |on: f64| {
                 let tooth = on.round();
                 let number = (tooth + step * sign[mate]) as i64;
-                let out = &body[number.rem_euclid(body.len() as i64) as usize];
+                let index = number.rem_euclid(body.len() as i64) as usize;
+                let out = &body[index];
                 let part = ((on - tooth + 0.5) * ANGLES as f64) as usize;
                 f64::from(out[part.min(ANGLES - 1)]) > point.r + NEAR_MM
+                    && bodies[mate].undercut.as_ref().is_none_or(|outline| {
+                        outline.at_tooth(index, (on - tooth) * TAU / self.teeth[mate], point.r)
+                    })
             };
             if !(there(on - deep) && there(on + deep)) {
                 continue;
@@ -389,14 +410,6 @@ impl Rolling {
     }
 }
 
-impl Gear {
-    /// Half of the angle (rad) of a tooth at the radius `r`.
-    fn half_at(&self, r: f64) -> f64 {
-        let here = (self.radii().base / r).min(1.0).acos();
-        self.half_at_base() - (here.tan() - here)
-    }
-}
-
 impl GearDrive {
     /// Between which heights the [`Body`] of gear `own` is asked for. `None`: its mate does not come to its teeth.
     pub(super) fn body_heights(&self, frames: &[Transform; 2], own: usize) -> Option<[f64; 2]> {
@@ -426,7 +439,7 @@ impl GearDrive {
         let facing = d[1].atan2(d[0]);
         let apart = scale(shafts.apart, -to_mate * farther);
         let home = frames[1 - side].inverse();
-        let middle = shafts.nearest(frames, side).clamp(lo, hi);
+        let middle = shafts.nearest[side].clamp(lo, hi);
         let heights = |k: i64| middle + k as f64 * step;
         let (below, above) = (((lo - middle) / step) as i64, ((hi - middle) / step) as i64);
         let mut kinds: Vec<[usize; 2]> = flanks[side].of.clone();
@@ -457,16 +470,15 @@ impl GearDrive {
                     let Some(slab) = bodies[1 - side].slab(h) else {
                         continue;
                     };
-                    let section = mate.section(h);
-                    let near = x.hypot(y);
+                    let r = x.hypot(y);
+                    let at_mate = y.atan2(x) - mate.turn_at(h);
                     for j in -across..=across {
                         let on = half * j as f64 / across as f64;
-                        let s = rate * (angle - on - gear.section(z).turn - repair);
-                        let r = near / section.scale;
-                        let angle = y.atan2(x) - section.turn;
+                        let s = rate * (angle - on - gear.turn_at(z) - repair);
+
                         // (Most points have nothing beside them, wherever in the play the gears stand.)
                         let ends = [-rolling.half, rolling.half]
-                            .map(|ahead| rolling.on(side, (s, angle), ahead).0 + 0.5);
+                            .map(|ahead| rolling.on(side, (s, at_mate), ahead).0 + 0.5);
                         let ends = [ends[0].min(ends[1]), ends[0].max(ends[1])]
                             .map(|x| (x * COARSE as f64).floor() as i64);
                         let part = |k: i64| coarse[slab][k.rem_euclid(COARSE as i64) as usize];
@@ -479,9 +491,8 @@ impl GearDrive {
                             tip,
                             s,
                             slab,
-                            near,
                             r,
-                            angle,
+                            angle: at_mate,
                         });
                     }
                 }
@@ -531,22 +542,29 @@ impl GearDrive {
             Some(all)
         };
         // What the farthest teeth of both do not do, none does.
-        let alike = flanks.map(Flanks::farthest);
-        let alike = [&alike[0], &alike[1]];
-        let widest = bodies.map(Body::widest);
-        let once = match way {
-            Some([lo, hi]) if hi - lo < line.pitch => Stretch {
-                from: lo,
-                long: hi - lo,
-            },
-            _ => Stretch {
-                from: 0.0,
-                long: line.pitch,
-            },
-        };
-        let of = (alike, [&widest[0], &widest[1]]);
-        if let Ok(taken) = rolling.taken(of, &points_of(alike)?, once) {
-            return Some(free(taken));
+        // A single radial envelope has no tooth number with which
+        // to find the pocket when only some teeth were cut.
+        if bodies
+            .iter()
+            .all(|body| body.undercut.as_ref().is_none_or(|o| o.uniform()))
+        {
+            let alike = flanks.map(Flanks::farthest);
+            let alike = [&alike[0], &alike[1]];
+            let widest = bodies.map(Body::widest);
+            let once = match way {
+                Some([lo, hi]) if hi - lo < line.pitch => Stretch {
+                    from: lo,
+                    long: hi - lo,
+                },
+                _ => Stretch {
+                    from: 0.0,
+                    long: line.pitch,
+                },
+            };
+            let of = (alike, [&widest[0], &widest[1]]);
+            if let Ok(taken) = rolling.taken(of, &points_of(alike)?, once) {
+                return Some(free(taken));
+            }
         }
         // One pair of teeth after the other, equal ones once.
         let [from, to] = match way {
@@ -624,14 +642,13 @@ impl Rolling {
             if !there {
                 continue;
             }
-            let scale = point.near / point.r;
-            let ground = of.1[1 - point.side].ground(point.slab) * scale;
-            let deep = ground - point.near;
+            let ground = of.1[1 - point.side].ground(point.slab);
+            let deep = ground - point.r;
             if worst.as_ref().is_none_or(|w| deep > w.0) {
                 let stands = Stands {
                     side: point.side,
                     tip: point.tip,
-                    near: point.near,
+                    near: point.r,
                     ground,
                     turn: (way.from + place) / self.rate[0],
                 };
@@ -648,5 +665,19 @@ impl Rolling {
             },
             |w| w.1,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_tip_sample_stores_only_one_distance_from_the_axis() {
+        // Four indices (side, two flanks, slab), four measures
+        // (tip radius, travel, mate radius, angle).
+        assert_eq!(
+            size_of::<Point>(),
+            4 * size_of::<usize>() + 4 * size_of::<f64>()
+        );
     }
 }

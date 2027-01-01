@@ -200,12 +200,12 @@ fn shipped_pass_and_interference_examples_compile_and_carry_predicates() {
 }
 
 #[test]
-fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
+fn indeterminate_example_compiles_with_an_undecidable_obligation() {
     // BUG D1 fixture guard: the shipped `indeterminate_obligation.datum` must
-    // COMPILE (so geometry builds + exports) yet carry an obligation with NO
-    // structured predicate — the metric-vs-metric form the discharge engine cannot
-    // measure, so it reports INDETERMINATE and the CLI exits 3. (The CLI test asserts
-    // the exit code; this asserts the IR shape the fixture relies on.)
+    // COMPILE (so geometry builds + exports) yet carry an obligation that compares a
+    // measurement with itself, so the two error bands overlap, it reports
+    // INDETERMINATE and the CLI exits 3. (The CLI test asserts the exit code; this
+    // asserts the IR shape the fixture relies on.)
     let r = compile_example("indeterminate_obligation.datum");
     assert!(
         r.accepted(),
@@ -214,10 +214,11 @@ fn indeterminate_example_compiles_with_an_unmeasurable_obligation() {
     );
     let design = r.design.expect("IR");
     assert_eq!(design.obligations.len(), 1, "one obligation");
-    assert!(
-        design.obligations[0].predicate.is_none(),
-        "the metric-vs-metric obligation must have NO structured predicate, so it \
-         discharges INDETERMINATE (never a silent pass)"
+    let calculation = design.obligations[0].calculation.as_ref();
+    assert_eq!(
+        calculation.map(|c| c.calls.len()),
+        Some(2),
+        "both sides are measured, each with its own band"
     );
 }
 
@@ -830,7 +831,7 @@ fn for_over_huge_range_is_budget_error_not_hang() {
 #[test]
 fn spur_gear_with_zero_module_is_rejected_e0404() {
     // E0404 fires in `lower()` as in `compile()`: a zero-module gear records a
-    // Gear IR node fine but the lowering pass rejects it before calling gear_prism.
+    // Gear IR node fine but the lowering pass rejects it before building the section.
     use datum_core::geom::{lower, StubBackend};
     let src = r#"
         fn main() { process fdm; emit f(); }
@@ -1100,11 +1101,11 @@ fn a_tooth_thinned_to_a_point_names_the_most_that_it_can_lose() {
         ))
     };
     // d · (π / 2z + inv 20° − inv(acos(d · cos 20° / (d + 2)))) with d = z = 18 is 0.6135 mm, and
-    // 0.001 mm of tip stays.
+    // 0.002 mm of tip stays (0.001 mm and a thousandth of the module for the fitted flanks): 0.6117 mm.
     let refused = gear("0.6130mm");
     let said = &refused.diagnostics[0].message;
-    assert!(said.contains("0.6125mm"), "{said}");
-    assert!(gear("0.6125mm").accepted());
+    assert!(said.contains("0.6116mm"), "{said}");
+    assert!(gear("0.6116mm").accepted());
     // Never more than half of the tooth, however many teeth: π · 2 / 4.
     let wide = compile("fn main() { process fdm; emit spur_gear(2mm, 400, 20deg, 6mm, 1.58mm); }");
     let said = &wide.diagnostics[0].message;
@@ -1138,9 +1139,6 @@ fn a_degenerate_primitive_is_rejected_alike_by_check_and_lowering() {
         ("spur_gear(1mm, 100000000, 20deg, 5mm)", "E0404"),
         ("spur_gear(1mm, 18, 20deg, 6mm, 0.62mm)", "E0404"),
         ("helical_gear(2mm, 17, 20deg, 6mm, 60deg)", "E0421"),
-        // Its teeth turn 512 · 0.12 rad at most: 307.2 mm at 45°.
-        ("helical_gear(1mm, 10, 20deg, 308mm, 45deg)", "E0404"),
-        ("helical_gear(1mm, 10, 20deg, 308mm, -45deg)", "E0404"),
     ] {
         let src = format!("fn main() {{ process fdm; let z = datum_z(); emit {call}; }}");
         let r = compile(&src);

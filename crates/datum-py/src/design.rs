@@ -50,7 +50,9 @@ use datum_core::writes::{self, MadeFrom, NotWritten};
 use datum_gate::export::admit;
 use datum_gate::gate::{names_gate, Checks};
 use datum_gate::joints::{gate_verdict, insertion_verdict};
-use datum_gate::records::{AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, RetentionClaim};
+use datum_gate::records::{
+    AssemblyBody, AssemblyJoint, AssemblyMotion, AssemblyPose, RetentionClaim,
+};
 use datum_gate::report::hear;
 use datum_gate::{laser, Undecided};
 use datum_occt::part_files::{build_parts, stage_parts, Folders, NotStaged};
@@ -3919,6 +3921,7 @@ pub(crate) fn shape_kind_label(kind: &ShapeKind) -> String {
         ShapeKind::Gear { .. } => "gear",
         ShapeKind::RingGear { .. } => "ring_gear",
         ShapeKind::Worm { .. } => "worm",
+        ShapeKind::BevelGear { .. } => "bevel_gear",
         ShapeKind::Union => "union",
         ShapeKind::Cut => "cut",
         ShapeKind::CutOpt => "cut_opt",

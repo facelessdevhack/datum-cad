@@ -215,6 +215,10 @@ fn a_peg_lets_the_groove_of_a_worm_pass_and_not_its_thread() {
     // on the other side.
     let (order, _) = order_of(&with_a_peg(282.2));
     is_turned_out(&order, 1, [0.0, 0.0, 1.0], (2.0, OF_THE_WORM));
+}
+
+#[test]
+fn a_peg_that_meets_the_thread_of_a_worm_keeps_it_in() {
     let (order, _) = order_of(&with_a_peg(102.2));
     assert!(!order.is_ordered(), "{}", order.detail);
 }

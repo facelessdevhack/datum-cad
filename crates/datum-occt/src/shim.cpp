@@ -1779,91 +1779,6 @@ std::size_t OcctCtx::revolve_profile(std::size_t h, double ax, double ay, double
   }
 }
 
-std::size_t OcctCtx::gear_prism(rust::Slice<const double> pts, double height,
-                                double twist) {
-  try {
-    if (pts.size() < 6 || (pts.size() % 2) != 0) {
-      throw std::runtime_error(
-          "gear_prism: profile needs at least 3 (x, y) points");
-    }
-    if (!std::isfinite(height) || height <= 0.0 || !std::isfinite(twist)) {
-      throw std::runtime_error(
-          "gear_prism: height must be positive and finite, twist finite");
-    }
-    // Build the closed profile polygon as a wire in the z = 0 plane.
-    BRepBuilderAPI_MakePolygon poly;
-    const std::size_t npts = pts.size() / 2;
-    for (std::size_t i = 0; i < npts; ++i) {
-      const double x = pts[2 * i];
-      const double y = pts[2 * i + 1];
-      if (!std::isfinite(x) || !std::isfinite(y)) {
-        throw std::runtime_error("gear_prism: non-finite profile point");
-      }
-      poly.Add(gp_Pnt(x, y, 0.0));
-    }
-    poly.Close();
-    if (!poly.IsDone()) {
-      throw std::runtime_error("gear_prism: could not build the profile wire");
-    }
-    const TopoDS_Wire base = poly.Wire();
-
-    TopoDS_Shape solid;
-    if (std::fabs(twist) < 1e-9) {
-      // Spur gear: a straight prism of the profile face along +Z.
-      BRepBuilderAPI_MakeFace face(base, /*OnlyPlane=*/true);
-      if (!face.IsDone()) {
-        throw std::runtime_error("gear_prism: could not build the profile face");
-      }
-      solid =
-          BRepPrimAPI_MakePrism(face.Face(), gp_Vec(0.0, 0.0, height)).Shape();
-    } else {
-      // Helical gear: loft progressively rotated + raised copies of the profile.
-      // One section per 7° of twist. (`GearTeeth::check_twist` allows as many as this.)
-      if (std::fabs(twist) > 5120.0 * 0.12) {
-        throw std::runtime_error(
-            "gear_prism: the twist takes more than 5120 copies of the outline");
-      }
-      int sections = static_cast<int>(std::ceil(std::fabs(twist) / 0.12));
-      if (sections < 2) sections = 2;
-      BRepOffsetAPI_ThruSections loft(/*isSolid=*/Standard_True,
-                                      /*ruled=*/Standard_True);
-      // The sections are copies, so each corner goes to its own image. OCCT's check would start each section at the
-      // corner nearest to the start of the one before: from a third of a tooth per section on that is another
-      // corner, and the teeth come out up to 1.5 % too large.
-      loft.CheckCompatibility(Standard_False);
-      const gp_Ax1 zaxis(gp_Pnt(0.0, 0.0, 0.0), gp_Dir(0.0, 0.0, 1.0));
-      for (int i = 0; i <= sections; ++i) {
-        const double f = static_cast<double>(i) / static_cast<double>(sections);
-        gp_Trsf rot;
-        rot.SetRotation(zaxis, twist * f);
-        gp_Trsf rise;
-        rise.SetTranslation(gp_Vec(0.0, 0.0, height * f));
-        const TopoDS_Shape w =
-            BRepBuilderAPI_Transform(base, rise * rot, true).Shape();
-        loft.AddWire(TopoDS::Wire(w));
-      }
-      loft.Build();
-      if (!loft.IsDone()) {
-        throw std::runtime_error("gear_prism: helical loft failed");
-      }
-      solid = loft.Shape();
-    }
-    if (solid.IsNull()) {
-      throw std::runtime_error("gear_prism: produced a null solid");
-    }
-    return push(solid, FaceHist::made());
-  } catch (const Standard_Failure& e) {
-    throw std::runtime_error(std::string("OCCT gear_prism: ") +
-                             e.GetMessageString());
-  } catch (const std::exception& e) {
-    // Preserve gear_prism's own validation messages (a std::runtime_error is not a
-    // Standard_Failure, so without this it would be masked as "unknown").
-    throw std::runtime_error(std::string("gear_prism: ") + e.what());
-  } catch (...) {
-    throw std::runtime_error("OCCT gear_prism: unknown C++ exception");
-  }
-}
-
 // ---- checked booleans ------------------------------------------------------------------------
 // Every boolean of solids goes through `boolean_of`. It does two things OCCT does not:
 //
@@ -13619,6 +13534,16 @@ bool brep_put_surface(rust::Vec<double>& out, Handle(Geom_Surface) s, const Topo
     Handle(Geom_RectangularTrimmedSurface) box =
         new Geom_RectangularTrimmedSurface(s, u0, u1, v0, v1);
     bs = GeomConvert::SurfaceToBSplineSurface(box);
+    // What is cut out of a Bézier curve comes out over [0, 1].
+    const double first = bs->UKnot(1), last = bs->UKnot(bs->NbUKnots());
+    if (preserved &&
+        std::max(std::abs(first - u0), std::abs(last - u1)) > Precision::PConfusion()) {
+      TColStd_Array1OfReal k(1, bs->NbUKnots());
+      for (Standard_Integer i = 1; i <= k.Upper(); ++i) {
+        k(i) = u0 + (bs->UKnot(i) - first) * (u1 - u0) / (last - first);
+      }
+      bs->SetUKnots(k);
+    }
   }
   if (bs.IsNull()) {
     brep_unsupported("a face lies on a " + brep_surface_name(s) +
@@ -14168,7 +14093,7 @@ std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
     if (r.i != r.n) throw std::runtime_error("brep_rebuild: trailing data after the record");
     std::size_t free_shells = 0;
     for (bool b : in_solid) free_shells += b ? 0 : 1;
-    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0]);
+    if (nso == 1 && free_shells == 0 && loose.empty()) return push(solids[0], FaceHist::made());
     TopoDS_Compound comp;
     bb.MakeCompound(comp);
     for (const TopoDS_Solid& so : solids) bb.Add(comp, so);
@@ -14176,7 +14101,7 @@ std::size_t OcctCtx::brep_rebuild(rust::Slice<const double> data) {
       if (!in_solid[i]) bb.Add(comp, shells[i]);
     }
     for (const TopoDS_Face& f : loose) bb.Add(comp, f);
-    return push(comp);
+    return push(comp, FaceHist::made());
   } catch (const Standard_Failure& e) {
     throw std::runtime_error(std::string("OCCT brep_rebuild: ") + e.GetMessageString());
   } catch (const std::exception&) {

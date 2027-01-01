@@ -140,6 +140,7 @@ pub(crate) fn step(design: &Design, shape: &Shape, operand: usize) -> Step {
         | ShapeKind::Gear { .. }
         | ShapeKind::RingGear { .. }
         | ShapeKind::Worm { .. }
+        | ShapeKind::BevelGear { .. }
         | ShapeKind::ImportedSolid { .. }
         | ShapeKind::ImportedAssembly { .. } => Step::Tool,
     }

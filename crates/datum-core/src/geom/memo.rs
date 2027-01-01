@@ -644,6 +644,20 @@ fn kind_atoms(
                 quantities(k, &[backlash]);
             }
         }
+        ShapeKind::BevelGear {
+            module,
+            teeth,
+            pressure_angle,
+            width,
+            cone_angle,
+            backlash,
+        } => {
+            k.push(Atom::Tag("bevel_gear"));
+            quantities(k, &[module, teeth, pressure_angle, width, cone_angle]);
+            if let Some(backlash) = backlash {
+                quantities(k, &[backlash]);
+            }
+        }
         ShapeKind::SweptVolume {
             direction,
             travel,

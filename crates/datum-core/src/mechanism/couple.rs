@@ -217,18 +217,24 @@ impl Law {
         self.bounds(p.first()?.0, p.last()?.0)
     }
 
-    /// Local follower units per leader unit. At the final point use the incoming segment.
-    pub(crate) fn derivative(&self, x: f64) -> Option<f64> {
+    /// Follower units per leader unit at `x`, and whether a table has a corner there: then that of the segment which
+    /// ends in it (`before`) or begins.
+    pub(crate) fn derivative(&self, x: f64, before: bool) -> Option<(f64, bool)> {
         match self {
-            Self::Ratio(r) => Some(*r),
-            Self::Formula(_) => self.slope_at(x),
+            Self::Ratio(r) => Some((*r, false)),
+            Self::Formula(_) => Some((self.slope_at(x)?, false)),
             Self::Table(points) => {
-                let i = points
-                    .partition_point(|p| p.0 <= x)
-                    .max(1)
-                    .min(points.len().checked_sub(1)?);
-                let rate = segment_rate(points.get(i.checked_sub(1)?..=i)?);
-                rate.is_finite().then_some(rate)
+                let last = points.len().checked_sub(1)?;
+                let rate = |end: usize| {
+                    let end = end.clamp(1, last);
+                    let rate = segment_rate(points.get(end - 1..=end)?);
+                    rate.is_finite().then_some(rate)
+                };
+                let (to, on) = (
+                    rate(points.partition_point(|p| p.0 < x))?,
+                    rate(points.partition_point(|p| p.0 <= x))?,
+                );
+                Some((if before { to } else { on }, to != on))
             }
         }
     }

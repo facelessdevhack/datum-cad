@@ -60,26 +60,28 @@ const SHORTCUTS: [Shortcut; 5] = [
     // The exhaustive search takes a part out along straight ways only: where one comes in round a
     // corner it finds no order (`under_the_roof`) or one with more moves (`under_the_board`). That
     // the ways round the corner are clear is measured in `cli_mounting_steps.rs`.
+    // `bevel_differential` has such ways too (a gear goes in and then up its shaft): straight ones alone give another order.
     Shortcut {
         off: ("DATUM_INSERTION_EXHAUSTIVE", "1"),
         kept_for: &[
             "path_rail_drive.datum",
             "under_the_roof.datum",
             "under_the_board.datum",
+            "bevel_differential.datum",
         ],
     },
     // (The search for a path with turns judges on the meshes either way: its work limit counts their
     // triangles.)
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        kept_for: &["path_rail_drive.datum"],
+        kept_for: &["issue570.datum", "path_rail_drive.datum"],
     },
 ];
 
 /// Designs of which the reference says other gaps, by file name: without the collision meshes the kernel finds no distance for
-/// two pairs of `gear_differential` (`gap not measured`), and of several poses with the same gap it names another one. All
-/// other lines are compared.
-const OTHER_GAPS: [&str; 1] = ["gear_differential.datum"];
+/// two pairs of `gear_differential` (`gap not measured`), and of several poses with the same gap it names another one (as
+/// for the gears of `bevel_differential`, whose gap is the same at many turns). All other lines are compared.
+const OTHER_GAPS: [&str; 2] = ["gear_differential.datum", "bevel_differential.datum"];
 
 /// The designs left out. The fixture `chain_bend` takes ten minutes here: `bolted_chain`,
 /// `threaded_chain` and the example `stand_in_chain` are rides too, and `cli_ride.rs` simulates

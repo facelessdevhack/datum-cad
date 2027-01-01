@@ -722,7 +722,10 @@ impl<'a> Leg<'a> {
         if m.joint != *j
             || m.component != *k
             || cut.joint != Some(drive.follower.joint)
-            || !matches!(self.design.mech_joints[drive.follower.joint].kind, MechKind::Rail)
+            || !matches!(
+                self.design.mech_joints[drive.follower.joint].kind,
+                MechKind::Rail
+            )
             || !a.closed()
             || cut.at.iter().any(Option::is_some)
         {

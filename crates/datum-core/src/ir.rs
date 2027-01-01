@@ -621,8 +621,7 @@ pub enum ShapeKind {
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
-    /// sweep: no path type is needed — the path is the existing `Axis`, exactly as
-    /// `gear_prism` extrudes its tooth profile. Lowers to
+    /// sweep: no path type is needed — the path is the existing `Axis`. Lowers to
     /// [`crate::geom::GeometryBackend::profile`] (a planar face from the profile's
     /// discretized polygon) then [`crate::geom::GeometryBackend::extrude`] (a
     /// `BRepPrimAPI_MakePrism` along `+Z`). A degenerate profile dimension (E0439),
@@ -754,6 +753,16 @@ pub enum ShapeKind {
         length: Quantity,
         /// Positive: a right-hand thread.
         lead_angle: Quantity,
+        backlash: Option<Quantity>,
+    },
+    /// `bevel_gear(module, teeth, pa, width, cone_angle [, backlash])`: straight teeth on a cone whose tip is the origin
+    /// ([`crate::gear::bevel::BevelGear`]). All sizes are those of the large end; `width` lies along the cone.
+    BevelGear {
+        module: Quantity,
+        teeth: Quantity,
+        pressure_angle: Quantity,
+        width: Quantity,
+        cone_angle: Quantity,
         backlash: Option<Quantity>,
     },
     /// `union(a, b, ...)`.
@@ -2497,9 +2506,6 @@ pub struct Obligation {
 
 impl std::fmt::Debug for Obligation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The pretty IR dump shows the source formula in description. The compact
-        // form used by both caches also needs the resolved operands and operations.
-        let compact = !f.alternate();
         let Obligation {
             description,
             target,
@@ -2513,7 +2519,7 @@ impl std::fmt::Debug for Obligation {
             .field("target", target)
             .field("predicate", predicate)
             .field("span", span);
-        if let Some(calculation) = calculation.as_ref().filter(|_| compact) {
+        if let Some(calculation) = calculation {
             out.field("calculation", calculation);
         }
         if let Some(way_out) = way_out {

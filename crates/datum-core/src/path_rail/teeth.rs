@@ -10,7 +10,7 @@ use super::{frame_transform, DriveGeometry, RackDrive};
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::collide::{add, cross, dot, scale, sub};
 use crate::gear_drive::flanks::{
-    columns, joined, lies_on, strips, Column, Flank, Flanks, Piece, Strip,
+    columns, follows, joined, strips, Column, Flank, Flanks, Piece, Strip,
 };
 use crate::gear_drive::lag::{least_lag, MOST_LAG};
 use crate::gear_drive::parallel::RUN_OUT_MM;
@@ -100,9 +100,9 @@ impl Laid {
             closed: rail.is_closed()
                 && (drive.locus.0.length() - round).abs() < 0.5 * drive.pitch(),
             stations: laid.teeth,
-            half_gap: PI * m / 4.0 + 0.5 * drive.rack_backlash,
+            half_gap: crate::gear::smooth::rack_half_gap(m, drive.rack_backlash),
             lean: drive.pressure_angle.tan(),
-            height: [-1.25 * m, m],
+            height: [-crate::gear::smooth::rack_depth(m, drive.pressure_angle), m],
             width: drive.rack_width,
         };
         let stations = laid.gap_stations.array_windows::<2>();
@@ -217,13 +217,19 @@ impl Laid {
                 for &(tooth, k) in around.filter_map(|c| near.get(&c)).flatten() {
                     let face = &self.faces[tooth][k];
                     let gap = face.gap.inverse();
-                    let corners = [a, b, c].map(|p| {
-                        let [x, y, z] = gap.apply(p);
-                        ([face.side * x, y], z)
-                    });
                     let out = gap.apply_dir(normal);
-                    if self.lean * out[1] - face.side * out[0] > 0.0 && lies_on(&drawn, &corners) {
-                        pieces[tooth][k].push(corners.map(|([_, y], z)| [y, z]));
+                    if self.lean * out[1] - face.side * out[0] <= 0.0 {
+                        continue;
+                    }
+                    let corners = [a, b, c].map(|p| gap.apply(p));
+                    let off = |[x, y, _]: [f64; 3]| {
+                        (face.side * x - self.half_gap - y * self.lean).abs() / self.lean.hypot(1.0)
+                    };
+                    if corners.iter().all(|p| {
+                        p[1] >= drawn[1][1] - ON_GEAR_MM && p[1] <= drawn[0][1] + ON_GEAR_MM
+                    }) && follows(corners, crate::gear_drive::meshing::DEFLECTION_MM, off)
+                    {
+                        pieces[tooth][k].push(corners.map(|[_, y, z]| [y, z]));
                     }
                 }
             }

@@ -75,15 +75,14 @@ pub(super) struct Linear {
 impl Drag {
     /// Tangent in each coordinate per unit of the independent coordinate `of`.
     fn rates(&self, at: &Pose, of: (usize, usize)) -> Option<Coordinates> {
-        let mut rates = crate::mechanism::drawn(&self.design);
-        rates[of.0][of.1] = 1.;
-        for c in &self.walk.couplings {
-            let rate = c
-                .tangent(&self.design, &at.coordinates, &rates)
-                .unwrap_or(0.);
-            *c.follower.get_mut(&mut rates)? = rate;
-        }
-        Some(rates)
+        let of = crate::ir::MotionRef {
+            joint: of.0,
+            component: of.1,
+        };
+        let rates = self
+            .walk
+            .rates(&self.design, &at.coordinates, of, false, Some(0.0))?;
+        Some(rates.0)
     }
 
     /// The geometry is differenced along the tangent of the current segment.
@@ -356,7 +355,7 @@ impl Drag {
             let from = at.coordinates[m.joint][m.component];
             let step = x[k] / w;
             let delta = || {
-                let slope = law.derivative(from)?;
+                let (slope, _) = law.derivative(from, false)?;
                 let range = self
                     .range(m.slot(&self.design))
                     .unwrap_or((from - step.abs() * 2., from + step.abs() * 2.));
@@ -367,7 +366,8 @@ impl Drag {
                     if s.lo < 0. && s.hi > 0. {
                         return None;
                     }
-                    self.follower_pull(at, grab, sight, c.follower.joint, c.follower.component)? * part
+                    self.follower_pull(at, grab, sight, c.follower.joint, c.follower.component)?
+                        * part
                 } else {
                     step * slope
                 };

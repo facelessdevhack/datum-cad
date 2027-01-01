@@ -3,7 +3,7 @@
 //! A flank is read in the plane of its radius and its height in the gear's own frame `(r, z)` (mm): what of
 //! the drawn flank is still a face of the part. Whatever is cut off, drilled away or covered is not there.
 //! A helical gear is read as if its teeth were straight: each point is taken back to the outline that its section is
-//! a turned and smaller copy of ([`crate::gear::GearTeeth::section`]).
+//! a rotation of ([`crate::gear::GearTeeth::turn_at`]).
 
 use super::{Gear, ON_GEAR_MM};
 use crate::assembly::Transform;
@@ -82,21 +82,20 @@ pub(crate) type Piece = [[f64; 2]; 3];
 impl Flanks {
     /// Read off the finished part's `mesh`, in which the gear's own frame is `at`.
     pub(crate) fn of(gear: &Gear, mesh: &TriMesh, at: &Transform) -> Flanks {
-        if let Some(worm) = gear.worm {
+        let near = super::meshing::deflection(gear) + gear.fit_error();
+        let Some(bevel) = gear.bevel else {
             let whole = [gear.flank_reach(), [0.0, gear.width]];
-            let pieces = threads(gear, &worm, mesh, at);
+            let pieces = involutes(gear, mesh, at, whole[0], near);
             return Flanks::sorted(&pieces, |tiles| tiled(tiles, whole));
-        }
-        let own = at.inverse();
-        let straight = |[x, y, z]: [f64; 3]| {
-            let section = gear.section(z);
-            let (sin, cos) = section.turn.sin_cos();
-            let [x, y] = [cos * x + sin * y, cos * y - sin * x].map(|v| v / section.scale);
-            [x, y, z]
         };
-        let points: Vec<[f64; 3]> =
-            (mesh.positions.iter().map(|p| straight(own.apply(*p)))).collect();
-        let drawn = gear.flank();
+        let own = at.inverse();
+        let points: Vec<_> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
+        let cone = super::bevel::Projection::new(bevel);
+        let drawn = &cone.flank;
+        let radial = |[x, _]: [f64; 2]| x;
+        let cones = bevel.cones();
+        let base = cones.base.sin();
+        let of = drawn_normal(drawn);
         let teeth = gear.teeth.max(1) as usize;
         let pitch = TAU / teeth as f64;
         let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); teeth];
@@ -113,19 +112,41 @@ impl Flanks {
                 let y_there = cos * y - sin * x;
                 [cos * x + sin * y, if back { -y_there } else { y_there }]
             };
-            if let Some(piece) = piece_of(&drawn, [a, b, c].map(|p| (ahead([p[0], p[1]]), p[2]))) {
-                // (Outside is where the flank looks.)
-                let out = ahead([normal[0], normal[1]]);
-                let of = drawn_normal(&drawn).map(|x| if gear.ring { -x } else { x });
-                if dot(normal, normal) > 0.0 && out[0] * of[0] + out[1] * of[1] > 0.0 {
-                    let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
-                    pieces[tooth][usize::from(back)].push(piece);
-                }
+            let mut out = ahead([normal[0], normal[1]]);
+            out[0] = cone.across(out[0], normal[2]);
+            if out[0] * of[0] + out[1] * of[1] <= 0.0 {
+                continue;
             }
+            let polar = |[x, y, z]: [f64; 3]| {
+                let [x, y] = ahead([x, y]);
+                let r = x.hypot(y);
+                ([x, y], r.atan2(z), r.hypot(z))
+            };
+            let section = |p: [f64; 3]| {
+                let (xy, angle, _) = polar(p);
+                if angle < cones.base.max(cones.dedendum) - 1e-6 || angle > cones.addendum + 1e-6 {
+                    return None;
+                }
+                cone.project(xy, p[2])
+            };
+            // Normal distance for one radian on the sphere of this
+            // point is the base-circle radius of that sphere.
+            let error = |p| {
+                let ([x, y], theta, d) = polar(p);
+                (y.atan2(x) - bevel.half_tooth(theta)).abs() * d * base
+            };
+            if !follows([a, b, c], near, error) {
+                continue;
+            }
+            let [Some(a), Some(b), Some(c)] = [a, b, c].map(section) else {
+                continue;
+            };
+            let tooth = (tooth as i64).rem_euclid(teeth as i64) as usize;
+            pieces[tooth][usize::from(back)].push([a, b, c].map(|(p, z)| [radial(p), z]));
         }
-        let r = |p: Option<&[f64; 2]>| p.map_or(0.0, |p| p[0].hypot(p[1]));
-        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, gear.width]];
-        Flanks::sorted(&pieces, |pieces| built(strips(pieces, whole), gear))
+        let r = |p: Option<&[f64; 2]>| p.copied().map_or(0.0, radial);
+        let whole = [[r(drawn.last()), r(drawn.first())], [0.0, cone.width]];
+        Flanks::sorted(&pieces, |pieces| cone.on_sphere(tiled(pieces, whole)))
     }
 
     /// Of the `pieces` of all flanks, `read` one by one.
@@ -181,23 +202,27 @@ impl Flanks {
 
     /// As drawn, nothing taken away.
     pub(crate) fn drawn(gear: &Gear) -> Flanks {
-        let strip = Strip {
-            r: gear.flank_reach(),
-            z: vec![[0.0, gear.width]],
+        let flank = match gear.bevel {
+            Some(g) => super::bevel::Projection::new(g).drawn(),
+            None => vec![Strip {
+                r: gear.flank_reach(),
+                z: vec![[0.0, gear.width]],
+            }],
         };
         Flanks {
-            kinds: vec![vec![strip]],
+            kinds: vec![flank],
             of: vec![[0, 0]; gear.teeth.max(1) as usize],
         }
     }
 }
 
-/// A flank that was read off a gear with straight teeth, at the radii it has as built ([`crate::gear::GearTeeth::section`]):
-/// between two heights those are there that every section between them has.
-fn built(flank: Flank, gear: &Gear) -> Flank {
-    if gear.scales() == [1.0; 2] {
-        return flank;
-    }
+/// Map the uninterrupted radial stretches at each height back into flank strips.
+/// `extra` gives any additional breaks along the height (mm).
+pub(super) fn by_height(
+    flank: &Flank,
+    extra: impl IntoIterator<Item = f64>,
+    reach: impl Fn([f64; 2], [f64; 2]) -> [f64; 2],
+) -> Flank {
     let ordered = |mut all: Vec<f64>| {
         all.sort_by(f64::total_cmp);
         all.dedup();
@@ -207,11 +232,11 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
         flank
             .iter()
             .flat_map(|s| s.z.iter().flatten().copied())
+            .chain(extra)
             .collect(),
     );
     let mut there: Vec<Strip> = Vec::new();
     for z in heights.array_windows() {
-        let [least, most] = gear.scales_in(*z);
         let mut joined: Vec<[f64; 2]> = Vec::new();
         let has = |s: &&Strip| s.z.iter().any(|h| h[0] <= z[0] && z[1] <= h[1]);
         for strip in flank.iter().filter(has) {
@@ -220,7 +245,7 @@ fn built(flank: Flank, gear: &Gear) -> Flank {
                 _ => joined.push(strip.r),
             }
         }
-        let as_built = joined.into_iter().map(|r| [r[0] * most, r[1] * least]);
+        let as_built = joined.into_iter().map(|r| reach(*z, r));
         there.extend(
             as_built
                 .filter(|r| r[0] < r[1])
@@ -252,63 +277,82 @@ pub(crate) fn beside_the_involute(worm: &Worm) -> f64 {
     ON_GEAR_MM + 5e-4 * worm.module
 }
 
-/// How far (mm) a triangle of a thread may lie beside its flank between the corners, and into how many parts its sides are cut
-/// to see it.
-const CHORD_MM: f64 = 0.01;
-const BETWEEN: u32 = 4;
+/// Check the edges and interior of the flat triangle in the part
+/// frame, before projecting it onto the flank. `limit` is the mesh
+/// deflection plus the fit allowance, both in mm along the normal.
+pub(crate) fn follows([a, b, c]: [[f64; 3]; 3], limit: f64, off: impl Fn([f64; 3]) -> f64) -> bool {
+    const PARTS: u32 = 4;
+    let middle = [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0);
+    off(middle) <= limit
+        && (0..=PARTS).all(|i| {
+            (0..=PARTS - i).all(|j| {
+                let [u, v] = [i, j].map(|k| f64::from(k) / f64::from(PARTS));
+                let p = [0, 1, 2].map(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
+                off(p) <= limit
+            })
+        })
+}
 
-/// The triangles of the flanks of a worm, by thread, each corner turned back along the thread to height 0: there they fill
-/// the rectangle of radii and heights that is drawn.
-fn threads(gear: &Gear, worm: &Worm, mesh: &TriMesh, at: &Transform) -> Vec<[Vec<Piece>; 2]> {
+/// Project triangles of a finished involute onto radius and height.
+/// Both handednesses unwind to the same transverse profile at z = 0.
+fn involutes(
+    gear: &Gear,
+    mesh: &TriMesh,
+    at: &Transform,
+    reach: [f64; 2],
+    near: f64,
+) -> Vec<[Vec<Piece>; 2]> {
     let own = at.inverse();
     let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| own.apply(*p)).collect();
     let count = gear.teeth.max(1);
     let pitch = TAU / f64::from(count);
-    let (base, lead) = (gear.radii().base, worm.lead());
+    let base = gear.radii().base;
     let turn = gear.turn_per_mm();
-    // (What a turn about the axis is across the flank.)
-    let across = base / (TAU * base / lead).hypot(1.0);
-    let near = beside_the_involute(worm);
-    // How far a point is beside the flank on that side (`1.0`: the one ahead) of the thread that is nearest there, and which it is.
-    let beside = |[x, y, z]: [f64; 3], side: f64| {
-        let half = worm.half_thread(x.hypot(y)) * TAU / lead;
-        let angle = y.atan2(x) - turn * z - side * half;
-        let thread = (angle / pitch).round();
-        ((angle - thread * pitch).abs() * across, thread as i64)
-    };
-    let on = |p: [f64; 3], side: f64| {
-        let (off, thread) = beside(p, side);
-        (off <= near).then(|| thread.rem_euclid(i64::from(count)))
-    };
-    // Whether the triangle goes along with the flank between its corners, too.
-    let goes_along = |[a, b, c]: [[f64; 3]; 3], side: f64| {
-        let parts = (0..=BETWEEN).flat_map(|i| (0..=BETWEEN - i).map(move |j| [i, j]));
-        parts.into_iter().all(|of| {
-            let [u, v] = of.map(|k| f64::from(k) / f64::from(BETWEEN));
-            let p = [0, 1, 2].map(|k| a[k] + u * (b[k] - a[k]) + v * (c[k] - a[k]));
-            beside(p, side).0 <= near + CHORD_MM
-        })
+    let across = base / (base * turn).hypot(1.0);
+    // Tooth centre at height zero implied by a point of the flank.
+    let centre = |[x, y, z]: [f64; 3], side: f64| {
+        let radius = x.hypot(y);
+        let half = match gear.worm {
+            Some(worm) => worm.half_thread(radius) * TAU / worm.lead(),
+            None => gear.half_at(radius),
+        };
+        y.atan2(x) - turn * z - side * half
     };
     let mut pieces: Vec<[Vec<Piece>; 2]> = vec![Default::default(); count as usize];
     for tri in &mesh.tris {
         let corners = tri.map(|i| points[i as usize]);
+        if corners.iter().any(|[x, y, _]| {
+            let r = x.hypot(*y);
+            r < reach[0] - ONE_PLACE || r > reach[1] + ONE_PLACE
+        }) {
+            continue;
+        }
         let normal = cross(sub(corners[1], corners[0]), sub(corners[2], corners[0]));
         let [x, y] = [0, 1].map(|k| corners.iter().map(|p| p[k]).sum::<f64>() / 3.0);
         let r = x.hypot(y);
         let steep = ((r / base).powi(2) - 1.0).max(0.0).sqrt();
         for (k, side) in [1.0, -1.0].into_iter().enumerate() {
-            let [a, b, c] = corners.map(|p| on(p, side));
-            let (Some(thread), true) = (a, a == b && b == c) else {
-                continue;
-            };
             // Out of the thread: away from the axis, round it, and against the way that the thread rises.
             let out = [
                 (x * steep - side * y) / r,
                 (y * steep + side * x) / r,
                 -side * turn * r,
             ];
-            if dot(normal, out) > 0.0 && goes_along(corners, side) {
-                let piece = corners.map(|[x, y, z]| [x.hypot(y), z]);
+            let thread = (centre(corners[0], side) / pitch).round();
+            let off =
+                |p| super::parallel::wrap(centre(p, side) - thread * pitch, TAU).abs() * across;
+            if dot(normal, out) * gear.count().signum() > 0.0 && follows(corners, near, off) {
+                let thread = (thread as i64).rem_euclid(i64::from(count));
+                let piece = corners.map(|[x, y, z]| {
+                    let z = if z.abs() < 1e-9 {
+                        0.0
+                    } else if (z - gear.width).abs() < 1e-9 {
+                        gear.width
+                    } else {
+                        z
+                    };
+                    [x.hypot(y), z]
+                });
                 pieces[thread as usize][k].push(piece);
             }
         }
@@ -421,26 +465,6 @@ fn drawn_normal(drawn: &[[f64; 2]]) -> [f64; 2] {
         (Some(tip), Some(root)) => [tip[1] - root[1], root[0] - tip[0]].map(|x| -x),
         _ => [0.0, 0.0],
     }
-}
-
-/// A triangle in `(r, z)` where all of it lies on one of the plane faces of the drawn flank.
-fn piece_of(drawn: &[[f64; 2]], corners: [([f64; 2], f64); 3]) -> Option<Piece> {
-    lies_on(drawn, &corners).then(|| corners.map(|([x, y], z)| [x.hypot(y), z]))
-}
-
-/// Whether a triangle lies on one of the plane faces of a drawn flank.
-pub(crate) fn lies_on(drawn: &[[f64; 2]], corners: &[([f64; 2], f64); 3]) -> bool {
-    let on = |[p, q]: &[[f64; 2]; 2]| {
-        let along = [q[0] - p[0], q[1] - p[1]];
-        let length = along[0].hypot(along[1]);
-        corners.iter().all(|([x, y], _)| {
-            let from = [x - p[0], y - p[1]];
-            let there = (from[0] * along[0] + from[1] * along[1]) / length;
-            let off = (from[0] * along[1] - from[1] * along[0]) / length;
-            off.abs() <= ON_GEAR_MM && there >= -ON_GEAR_MM && there <= length + ON_GEAR_MM
-        })
-    };
-    drawn.array_windows().any(on)
 }
 
 /// The area (mm²) of a triangle inside `r[0]..r[1]`, `z[0]..z[1]`.

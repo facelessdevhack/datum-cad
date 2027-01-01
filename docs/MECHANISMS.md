@@ -140,9 +140,9 @@ Give the leader a range. A leader whose travel cannot be swept leaves the result
 INDETERMINATE. Dragging uses the slope at the pose. A flat stretch holds still.
 A unique monotone branch can be dragged even from zero slope. A function may have
 defaulted parameters after the leader coordinate. For a load, multiply by each
-signed slope at the pose along the chain of functions, tables and ratios.
-If the assembly also uses a gear or rack drive, statics refuses the combined
-load case with `E0841`.
+signed slope at the pose along the chain of functions, tables and ratios. Gears and
+racks in the same train count too: 100 N on a nut of 8 mm per turn behind a 2:1 gear
+pair needs 0.0637 N·m on the faster shaft. Friction and self-locking do not count.
 Fusion export holds the follower at the solved pose
 and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 
@@ -167,6 +167,16 @@ and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 - **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
   `>= -6N` (a torque: `6N * 50mm`). Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
   linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
+
+### Which torque does my motor need?
+
+Put the range and `at` on the motor pivot and use `drive_torque(axle, hub)`.
+Leave the other shaft free and apply its load with `load`. A 20-tooth motor gear
+holding a 60-tooth gear against +300 N·mm needs +100 N·mm. On a rack, set `at`
+on the pinion or the carriage and ask for the torque at the pinion pivot. On a straight rack
+10 N at a 5 mm pitch radius takes 50 N·mm. Where a straight rack meets a bend,
+size the motor for both reported torques. Allow separately for friction.
+The calculation gives no credit for a self-locking worm.
 
 ## One command
 

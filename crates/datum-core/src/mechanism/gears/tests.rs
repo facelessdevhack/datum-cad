@@ -285,7 +285,8 @@ fn a_connect_that_leaves_a_turn_open_carries_no_gear() {
 
 // Value: protects=a pair that lags too far when a pivot beside its axis has turned half round; fails_when=the lag is asked at
 // the drawn distance alone; why_new=new; seam=misfit
-// Expected: `lag.py` (outlines, by trying): 6 teeth on 6 lag by 0.0190 mm at 6.330 mm, 0.0193 at 6.331, 0.0211 at 6.335.
+// Expected, outside of datum: the ISO 53 rack rolled numerically undercuts 6 teeth of module 1 up to a radius of 2.8978 mm;
+// on the line of action, between that and the tips at 4 mm, that is a contact ratio of 0.521 at 6.331 mm.
 #[test]
 fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
     let gear = crate::gear_drive::Gear {
@@ -301,6 +302,7 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
             ring: false,
         },
         worm: None,
+        bevel: None,
     };
     let drive = GearDrive {
         gears: [gear; 2],
@@ -317,14 +319,12 @@ fn the_contact_ratio_holds_where_the_axes_run_farthest_apart() {
         )
     };
     let (ratio, why) = at(6.331);
-    assert!((ratio - 0.947).abs() < 0.001, "{ratio}");
-    assert!(why.contains("contact ratio 0.94"), "{why}");
-    // (Closer, the next thing is said: here a tooth stands on a tooth.)
+    assert!((ratio - 0.521).abs() < 0.001, "{ratio}");
+    assert!(why.contains("contact ratio 0.52"), "{why}");
+    // Closer it stays below 1 (0.517 by the same calculation), and is refused for that.
     let (ratio, why) = at(6.3255);
-    assert!(
-        ratio < 1.0 && why.contains("a tooth on a tooth"),
-        "{ratio}: {why}"
-    );
+    assert!((ratio - 0.517).abs() < 0.001, "{ratio}");
+    assert!(why.contains("contact ratio 0.520"), "{why}");
 }
 
 #[test]

@@ -262,22 +262,22 @@ pub fn review(design: &Design, roots: &[ShapeId], source: &SourceMap, stage: Sta
                 .points
                 .extend(datum_core::mechanism::couple::assumptions(&design, &graph));
             if involved(&design, &graph) {
-            let support = review.holds(&design, &graph, source, stage);
-            if stage != Stage::Check {
-                #[cfg(feature = "occt")]
-                crate::kernel::with_check_backend(|b| {
-                    review.measure(&design, &graph, source, stage, b, &support)
-                });
-                #[cfg(not(feature = "occt"))]
-                review.measure(
-                    &design,
-                    &graph,
-                    source,
-                    stage,
-                    &mut datum_core::geom::StubBackend::new(),
-                    &support,
-                );
-            }
+                let support = review.holds(&design, &graph, source, stage);
+                if stage != Stage::Check {
+                    #[cfg(feature = "occt")]
+                    crate::kernel::with_check_backend(|b| {
+                        review.measure(&design, &graph, source, stage, b, &support)
+                    });
+                    #[cfg(not(feature = "occt"))]
+                    review.measure(
+                        &design,
+                        &graph,
+                        source,
+                        stage,
+                        &mut datum_core::geom::StubBackend::new(),
+                        &support,
+                    );
+                }
             }
             if roots.len() > 1 {
                 for point in &mut review.points[start..] {

@@ -180,16 +180,16 @@ pub fn requirement_basis(design: &Design, r: &ObligationResult) -> datum_core::b
         .unwrap_or_default();
     let mut basis = basis;
     if !design.couples.is_empty() {
-        let measured = design
-            .obligations
-            .iter()
-            .filter(|o| {
-                !o.always() && (o.span == r.span || o.measurements().any(|p| {
-                    p.span == r.span || p.metric.position().is_some_and(|id| {
-                        r.metric.and_then(Metric::position) == Some(id)
-                    })
-                }))
-            });
+        let measured = design.obligations.iter().filter(|o| {
+            !o.always()
+                && (o.span == r.span
+                    || o.measurements().any(|p| {
+                        p.span == r.span
+                            || p.metric
+                                .position()
+                                .is_some_and(|id| r.metric.and_then(Metric::position) == Some(id))
+                    }))
+        });
         for obligation in measured {
             for &root in &design.manufacturing.assemblies {
                 let graph = datum_core::assembly::build_graph_for(design, root);

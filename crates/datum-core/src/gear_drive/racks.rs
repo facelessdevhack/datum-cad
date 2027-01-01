@@ -131,11 +131,16 @@ pub(crate) fn finished<'a>(
     const NO_PLACE: &str = "the rack or the pinion has no place in the assembly";
     let drive = design.rack_drives.get(seat.drive).ok_or(NO_PLACE)?;
     let (ties, on) = seat.tied().zip(members(seat)).ok_or(NO_PLACE)?;
+    let gear = Gear::new(drive.gear, drive.gear, AnyGear::Round(drive.pinion()));
     let others = also_racks(design, graph, drive, on[0].0);
     for m in on.iter().map(|o| o.0).chain(others.iter().copied()) {
-        meshes
-            .entry(m)
-            .or_insert_with(|| super::meshing::surface(handles.get(m).copied().flatten(), backend));
+        meshes.entry(m).or_insert_with(|| {
+            super::meshing::surface(
+                handles.get(m).copied().flatten(),
+                backend,
+                (m == on[1].0).then_some(&gear),
+            )
+        });
     }
     let meshes = &*meshes;
     let placed = |k: usize| {
@@ -160,7 +165,6 @@ pub(crate) fn finished<'a>(
     let (Some(laid), Some(home)) = (Laid::of(drive), drive.frames.frame(ties.home)) else {
         return Err("the teeth of the rack cannot be laid out again".into());
     };
-    let gear = Gear::new(drive.gear, drive.gear, AnyGear::Round(drive.pinion()));
     let others = others.iter().filter_map(|m| meshes.get(m));
     let mut racks = vec![track];
     racks.extend(others.clone().filter_map(|m| m.as_ref().ok()));

@@ -500,3 +500,35 @@ fn the_distance_of_two_gears_is_that_of_their_teeth() {
         assert_eq!(errors(&source), [], "{first} and {second}");
     }
 }
+
+#[test]
+fn the_sun_holds_the_carrier_and_the_orbiting_planet() {
+    // q_carrier = q_sun/3.5. The planet turns -60/18 relative to its carrier,
+    // so its absolute turn is (1 - 60/18)/3.5 = -2/3 of the sun's.
+    for (member, load, expected) in [("carrier", 350, -100.0), ("planet", 150, 100.0)] {
+        let source = PLAIN
+            .source()
+            .replace(
+                "provide(free.f, Seat { d: 4.6mm }, pin(0mm)));",
+                "provide(free.f, Seat { d: 4.6mm }, pin(0mm)), -90deg, 90deg, 35deg);",
+            )
+            .replace(
+                "emit assembly",
+                &format!(
+                    "load(provide({member}.load, Seat {{ d: 4mm }}, pin(21mm)), (0N, 0N, 0N),
+                (0N*1mm, 0N*1mm, {load}N*1mm)); emit assembly"
+                ),
+            );
+        let report = compile(&source);
+        assert!(report.accepted(), "{:?}", report.diagnostics);
+        let design = report.design.expect("design");
+        let graph = datum_core::assembly::build_graph(&design);
+        let eq = datum_core::spring_statics::solve(&design, &graph, &[])
+            .expect("settled")
+            .expect("load");
+        assert_eq!(eq.drivers[0].joint, 1);
+        let got = eq.drivers[0].effort.value().expect("unique");
+        assert!((got - expected).abs() < 0.0001, "{got}");
+        assert!((eq.pose.coords[0][0].to_degrees() - 10.0).abs() < 1e-8);
+    }
+}

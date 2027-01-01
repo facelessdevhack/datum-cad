@@ -463,7 +463,7 @@ pub(crate) fn drive_pose(
     let d = design.rack_drives.get(seat.drive).ok_or("it is missing")?;
     // The frames of the two sides of a joint.
     let sides = |joint: usize| {
-        let e = edge_of(design, graph, joint)?;
+        let e = graph.joint_edge(design, joint)?;
         let c = design.connectors.get(e.connector)?;
         Some([
             world_interface_frame(design, graph, solved, c.a, e.a)?,
@@ -476,13 +476,8 @@ pub(crate) fn drive_pose(
     };
     let rack = teeth(0).ok_or("the rack is not placed")?;
     let gear_frame = teeth(1).ok_or("the pinion is not placed")?;
-    let s = match design
-        .mech_joints
-        .get(ties.rail)
-        .and_then(|m| m.kind.path())
-    {
-        Some(rail) if ties.on_path => {
-            let spec = (design.path_rails.get(rail)).ok_or("its rail_along is missing")?;
+    let s = match crate::path_rail::of_joint(design, ties.rail) {
+        Some(spec) if ties.on_path => {
             let [wa, wb] = sides(ties.rail).ok_or("the `rail_along`'s frames are not placed")?;
             let guess = ties.travel().get(&solved.coords).copied().unwrap_or(0.0);
             spec.shown(spec.coordinate(&wa.inverse().compose(&wb), guess))
@@ -503,18 +498,6 @@ pub(crate) fn drive_pose(
     })
 }
 
-/// The edge of `graph` that is mechanism joint `joint`.
-pub(crate) fn edge_of<'g>(
-    design: &Design,
-    graph: &'g crate::assembly::AssemblyGraph,
-    joint: usize,
-) -> Option<&'g crate::assembly::AssemblyEdge> {
-    graph.edges.iter().find(|e| {
-        let kind = design.connectors.get(e.connector).map(|c| c.kind);
-        kind.and_then(|k| k.mech_joint()) == Some(joint)
-    })
-}
-
 impl FastWalk {
     pub(crate) fn build(
         design: &Design,
@@ -532,6 +515,17 @@ impl FastWalk {
         base: &[Vec<f64>],
         set: &[usize],
     ) -> FastWalk {
+        Self::at(design, graph, base, Some(set)).0
+    }
+
+    /// The tree and its original placement. Train readers use `None` to read
+    /// the gear equations themselves, before any follower is chosen.
+    fn at(
+        design: &Design,
+        graph: &crate::assembly::AssemblyGraph,
+        base: &[Vec<f64>],
+        leaders: Option<&[usize]>,
+    ) -> (Self, crate::assembly::SolveResult) {
         let n = graph.parts.len();
         let (solved, parent) = crate::assembly::walk_with(design, graph, base);
         // Visit order = BFS order of the regular walk: a member after its parent. Derive
@@ -646,34 +640,48 @@ impl FastWalk {
                 path: conn
                     .kind
                     .mech_joint()
-                    .and_then(|j| design.mech_joints.get(j)?.kind.path())
-                    .and_then(|rail| design.path_rails.get(rail))
+                    .and_then(|j| crate::path_rail::of_joint(design, j))
                     .cloned(),
             });
         }
-        let couplings = if graph.racks.is_empty() && graph.gears.is_empty() {
-            Vec::new()
-        } else {
-            let order = gears::Order { design, set };
-            gears::Train::of(design, graph, &tree, &solved).couplings(&order)
+        let couplings = match leaders {
+            Some(set) if !graph.racks.is_empty() || !graph.gears.is_empty() => {
+                let order = gears::Order { design, set };
+                gears::Train::of(design, graph, &tree, &solved).couplings(&order)
+            }
+            _ => Vec::new(),
         };
-        let (couplings, coupling_fault) = match gears::with_laws(design, graph, couplings) {
-            Ok(ordered) => (ordered, None),
-            Err(d) => (Vec::new(), Some(d)),
+        // (The laws of the source order nothing among the gears: a reader of the equations has none of either.)
+        let (couplings, coupling_fault) = match leaders {
+            Some(_) => match gears::with_laws(design, graph, couplings) {
+                Ok(ordered) => (ordered, None),
+                Err(d) => (Vec::new(), Some(d)),
+            },
+            None => (couplings, None),
         };
-        FastWalk {
-            n,
-            ground: graph.ground_stands(),
-            tree,
-            cuts,
-            couplings,
-            coupling_fault,
-        }
+        (
+            FastWalk {
+                n,
+                ground: graph.ground_stands(),
+                tree,
+                cuts,
+                couplings,
+                coupling_fault,
+            },
+            solved,
+        )
     }
 
     /// Member placements at coordinates `q`.
     pub(crate) fn place(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
-        self.place_with_virtual(design, q, &[])
+        if self.couplings.is_empty() {
+            return self.place_with_virtual(design, q, &[]);
+        }
+        let mut coupled = q.to_vec();
+        if self.couple(design, &mut coupled).is_none() {
+            return vec![None; self.n];
+        }
+        self.place_with_virtual(design, &coupled, &[])
     }
 
     fn place_with_virtual(
@@ -686,17 +694,6 @@ impl FastWalk {
         if self.n > 0 {
             p[0] = Some(self.ground);
         }
-        let coupled;
-        let q = if self.couplings.is_empty() {
-            q
-        } else {
-            let mut c = q.to_vec();
-            if self.couple(design, &mut c).is_none() {
-                return vec![None; self.n];
-            }
-            coupled = c;
-            &coupled[..]
-        };
         for e in &self.tree {
             Self::place_edge(design, e, q, virtual_q, &mut p);
         }
@@ -905,7 +902,10 @@ impl FastWalk {
                 continue;
             };
             let placed = self.place(design, q);
-            let Some(target) = cut.read_all(design, c.follower.joint, &placed, q[c.follower.joint][0]).and_then(|v|v.get(c.follower.component).copied()) else {
+            let Some(target) = cut
+                .read_all(design, c.follower.joint, &placed, q[c.follower.joint][0])
+                .and_then(|v| v.get(c.follower.component).copied())
+            else {
                 continue;
             };
             let from = q[m.joint][m.component];
@@ -939,17 +939,32 @@ impl FastWalk {
         out
     }
 
+    /// The followers that go with the motion `of` alone, in the order of the train.
+    fn followers(&self, of: MotionRef) -> Vec<MotionRef> {
+        let mut out = vec![of];
+        for c in &self.couplings {
+            if c.sources().any(|m| out.contains(&m)) {
+                out.push(c.follower);
+            }
+        }
+        out.split_off(1)
+    }
+
     /// What the coordinates of mechanism joint `joint` move: the tree edges they turn (with those of
     /// the pivots that follow it) and every edge below them (in walk order),
     /// and the cuts with a member among their children — every residual they can change.
     pub(crate) fn reach(&self, joint: usize) -> CoordinateReach {
         let driven = self.downstream(joint);
+        self.reach_of(
+            |e| matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if driven.contains(&j)),
+        )
+    }
+
+    fn reach_of(&self, turns: impl Fn(&TreeEdge) -> bool) -> CoordinateReach {
         let mut moved = vec![false; self.n];
         let mut edges = Vec::new();
         for (k, e) in self.tree.iter().enumerate() {
-            let turns =
-                matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if driven.contains(&j));
-            if turns || moved.get(e.parent).copied().unwrap_or(false) {
+            if turns(e) || moved.get(e.parent).copied().unwrap_or(false) {
                 if let Some(m) = moved.get_mut(e.child) {
                     *m = true;
                 }
@@ -1156,13 +1171,96 @@ pub(crate) struct StaticsWalk {
     pub coordinates: Vec<(usize, usize)>,
     pub drivers: Vec<(usize, usize, f64)>,
     pub virtual_count: usize,
-    /// (Law index, leader column, follower column) for the virtual-work equations.
-    pub prescribed: Vec<(usize, usize, usize)>,
-    /// Per coordinate (joint coordinates, then virtual ones): what it can move.
+    /// The coordinates that a train or a `couple` sets, in its order. They are no unknowns: an independent coordinate
+    /// carries them along at [`FastWalk::rates`], whatever law ties them to it.
+    pub followers: Vec<MotionRef>,
+    /// Per coordinate (independent ones, then virtual ones, then the followers): what it moves by itself, without what
+    /// follows it.
     reach: Vec<CoordinateReach>,
 }
 
 impl StaticsWalk {
+    /// Cuts leaving a shaft free to spin or a rack free to travel on parallel guides.
+    fn free_bearings(
+        design: &Design,
+        placed: &[Option<Transform>],
+        graph: &crate::assembly::AssemblyGraph,
+        walk: &FastWalk,
+        overrides: &[CoordOverride],
+    ) -> BTreeSet<usize> {
+        if walk.cuts.is_empty() || (graph.secondary_bearings.is_empty() && graph.racks.is_empty()) {
+            return BTreeSet::new();
+        }
+        let axis =
+            |member: usize, frame: &Transform| Some(placed.get(member).copied()??.compose(frame));
+        let tol = crate::motion_infer::MateTol {
+            angle: 1e-7,
+            colinear: 1e-8,
+            ..Default::default()
+        };
+        let fixed = crate::retention::bilateral_clusters(design, graph);
+        let bodies = |a, b| {
+            let (a, b) = (*fixed.get(a)?, *fixed.get(b)?);
+            Some((usize::min(a, b), usize::max(a, b)))
+        };
+        let parallel = |cut: &CutEdge| -> Option<bool> {
+            let ends = bodies(cut.member_a, cut.member_b)?;
+            let side = axis(cut.member_a, &cut.f_a)?;
+            let guides = crate::path_rail::seat::tied(graph).filter(|(_, t)| !t.on_path);
+            for (_, t) in guides {
+                let Some(e) = walk.tree.iter().find(
+                    |e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == t.rail),
+                ) else {
+                    continue;
+                };
+                if bodies(e.parent, e.child)? == ends {
+                    let EdgeMotion::Joint { f_from, .. } = &e.motion else {
+                        return None;
+                    };
+                    let main = axis(e.parent, f_from)?;
+                    return Some(
+                        crate::path_rail::line_angle(main.z_axis(), side.z_axis()) <= tol.angle,
+                    );
+                }
+            }
+            None
+        };
+        walk.cuts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cut)| {
+                let held = cut.at.iter().any(Option::is_some)
+                    || overrides.iter().any(|o| Some(o.0) == cut.joint);
+                if matches!(
+                    cut.kind,
+                    ConnectorKind::Rail { .. } | ConnectorKind::Slide { .. }
+                ) && !held
+                    && parallel(cut) == Some(true)
+                {
+                    return Some(i);
+                }
+                let pivot = graph.secondary_bearings.get(&cut.connector)?;
+                if matches!(cut.kind, ConnectorKind::Pivot { .. }) && held {
+                    return None;
+                }
+                let e = walk.tree.iter().find(|e| e.connector == *pivot)?;
+                let EdgeMotion::Joint { f_from, .. } = &e.motion else {
+                    return None;
+                };
+                let shaft = axis(e.parent, f_from)?;
+                let bearing = axis(cut.member_a, &cut.f_a)?;
+                crate::motion_infer::axes_coaxial(
+                    shaft.z_axis(),
+                    shaft.trans,
+                    bearing.z_axis(),
+                    bearing.trans,
+                    &tol,
+                )
+                .then_some(i)
+            })
+            .collect()
+    }
+
     pub fn new(
         design: &Design,
         graph: &crate::assembly::AssemblyGraph,
@@ -1198,12 +1296,14 @@ impl StaticsWalk {
                 .with_label(Label::new(source, "statics declared here")));
             }
         }
-        let modeled = design
-            .mech_joints
+        let set: Vec<_> = overrides
             .iter()
-            .map(|m| vec![0.0; coordinate_count(m.kind)])
-            .collect::<Vec<_>>();
-        let mut walk = FastWalk::build(design, graph, &modeled);
+            .map(|&(joint, component, _)| MotionRef { joint, component }.slot(design))
+            .collect();
+        let (mut walk, solved) = FastWalk::at(design, graph, &drawn(design), Some(&set));
+        if let Some(fault) = walk.coupling_fault.take() {
+            return Err(fault);
+        }
         let mut coordinates = Vec::new();
         let mut drivers = Vec::new();
         let driver = |joint, component, default| {
@@ -1214,6 +1314,74 @@ impl StaticsWalk {
                 .map(|&(_, _, v)| v)
                 .or(default)
         };
+        let refuse = |why: String, at| {
+            Diagnostic::error(why, at)
+                .with_code("E0841")
+                .with_label(Label::new(source, "statics declared here"))
+        };
+        let placed = |j: usize| {
+            walk.tree
+                .iter()
+                .any(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
+        };
+        let in_train = |joint: usize| {
+            let teeth = walk.couplings.iter().filter(|c| c.prescribed.is_none());
+            teeth
+                .flat_map(|c| std::iter::once(c.follower).chain(c.sources()))
+                .any(|m| m.joint == joint)
+        };
+        let ways = gears::RackWays::from_couplings(design, &walk.couplings);
+        for (drive, ties) in crate::path_rail::seat::tied(graph) {
+            let span = design.rack_drives.get(drive).map_or(source, |d| d.span);
+            if !in_train(ties.pivot) || !in_train(ties.rail) {
+                return Err(refuse(
+                    "statics cannot determine how this pinion and carriage move together".into(),
+                    span,
+                ));
+            }
+            ways.checked_range(design, ties.travel(), span)?;
+        }
+        let free = Self::free_bearings(design, &solved.placements, graph, &walk, overrides);
+        for (j, spec) in design.mech_joints.iter().enumerate() {
+            if in_train(j)
+                && (!placed(j)
+                    || !walk.cuts.is_empty() && walk.felt_by(j).iter().any(|i| !free.contains(i)))
+            {
+                return Err(refuse(
+                    "statics cannot resolve the load path through a linkage loop that closes through a gear or rack joint".into(),
+                    spec.span,
+                ));
+            }
+        }
+        for c in &walk.couplings {
+            let Some(spec) = design.mech_joints.get(c.follower.joint) else {
+                continue;
+            };
+            let call = c.prescribed.and_then(|(i, _)| design.couples.get(i));
+            if let Some(call) = call {
+                if !placed(call.leader.joint) || !placed(call.follower.joint) {
+                    return Err(refuse(
+                        format!(
+                            "statics cannot carry a load from {} to {}: one of them closes a linkage loop",
+                            call.names[1], call.names[0]
+                        ),
+                        call.span,
+                    ));
+                }
+            }
+            let at = spec.coordinate(c.follower.component).at;
+            if driver(c.follower.joint, c.follower.component, at).is_some() {
+                let what = if call.is_some() {
+                    "`couple`"
+                } else {
+                    "gear or rack"
+                };
+                return Err(refuse(
+                    format!("statics cannot use a hold on a {what} follower. Put `at` on just the joint that drives the train"),
+                    spec.span,
+                ));
+            }
+        }
         let mut virtual_count = 0;
         for edge in &mut walk.tree {
             if let Some(conn) = design.connectors.get(edge.connector) {
@@ -1258,7 +1426,14 @@ impl StaticsWalk {
                 continue;
             };
             for c in 0..coordinate_count(spec.kind) {
-                if coordinates.contains(&(joint, c)) {
+                let follows = |by: &Coupling| {
+                    by.follower
+                        == MotionRef {
+                            joint,
+                            component: c,
+                        }
+                };
+                if coordinates.contains(&(joint, c)) || walk.couplings.iter().any(follows) {
                     continue;
                 }
                 coordinates.push((joint, c));
@@ -1282,67 +1457,124 @@ impl StaticsWalk {
                 }
             }
         }
-        let mut prescribed = Vec::new();
-        if walk.couplings.iter().any(|c| c.prescribed.is_some()) {
-            let column = |m: crate::ir::MotionRef| {
-                coordinates
-                    .iter()
-                    .position(|&jc| jc == (m.joint, m.component))
-            };
-            for c in walk.couplings.drain(..) {
-                let Some((i, m)) = c.prescribed else {
-                    return Err(Diagnostic::error(
-                        "statics cannot transmit a coupled load through a gear or rack",
-                        source,
-                    )
-                    .with_code("E0841"));
-                };
-                let call = &design.couples[i];
-                let Some((leader, follower)) = column(m).zip(column(call.follower)) else {
-                    return Err(Diagnostic::error(
-                        "statics needs both motions of a couple in the placement tree",
-                        call.span,
-                    )
-                    .with_code("E0841"));
-                };
-                prescribed.push((i, leader, follower));
-            }
-        }
-        let reach = (0..coordinates.len() + virtual_count)
-            .map(|i| {
-                let turns = |e: &TreeEdge| match (coordinates.get(i), &e.motion) {
-                    (Some(&(j, _)), EdgeMotion::Joint { joint, .. }) => *joint == j,
-                    (None, _) => e.virtual_mate.as_ref().is_some_and(|m| {
-                        let v = i - coordinates.len();
-                        (m.start..m.start + m.axes.len()).contains(&v)
-                    }),
-                    _ => false,
-                };
-                let mut moved = vec![false; walk.n];
-                let mut edges = Vec::new();
-                for (k, e) in walk.tree.iter().enumerate() {
-                    if turns(e) || moved.get(e.parent).copied().unwrap_or(false) {
-                        if let Some(m) = moved.get_mut(e.child) {
-                            *m = true;
-                        }
-                        edges.push(k);
-                    }
-                }
-                let at = |m: usize| moved.get(m).copied().unwrap_or(false);
-                let cuts = (0..walk.cuts.len())
-                    .filter(|&c| at(walk.cuts[c].member_a) || at(walk.cuts[c].member_b))
-                    .collect();
-                CoordinateReach { edges, cuts }
+        let followers: Vec<MotionRef> = walk.couplings.iter().map(|c| c.follower).collect();
+        let own = |j: usize| {
+            walk.reach_of(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
+        };
+        let virtual_reach = (0..virtual_count).map(|v| {
+            walk.reach_of(|e| {
+                e.virtual_mate
+                    .as_ref()
+                    .is_some_and(|m| (m.start..m.start + m.axes.len()).contains(&v))
             })
+        });
+        let reach = (coordinates.iter().map(|&(j, _)| own(j)))
+            .chain(virtual_reach)
+            .chain(followers.iter().map(|m| own(m.joint)))
             .collect();
         Ok(Self {
             walk,
             coordinates,
             drivers,
             virtual_count,
-            prescribed,
+            followers,
             reach,
         })
+    }
+
+    pub fn geared(&self) -> bool {
+        !self.walk.couplings.is_empty()
+    }
+
+    /// Whether gears or racks carry loads in it, and whether a `couple` does.
+    pub fn carried_by(&self) -> [bool; 2] {
+        let couplings = &self.walk.couplings;
+        [
+            couplings.iter().any(|c| c.prescribed.is_none()),
+            couplings.iter().any(|c| c.prescribed.is_some()),
+        ]
+    }
+
+    /// The offsets for one difference of the motion `m` by itself: on a path both on the piece that ends where it
+    /// stands (`before`) or begins there.
+    pub fn offsets(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        m: MotionRef,
+        h: f64,
+        before: bool,
+    ) -> Option<[f64; 2]> {
+        let v = *m.get(q)?;
+        let path = crate::path_rail::of_joint(design, m.joint);
+        Some(path.map_or([-h, h], |r| r.frames.0.difference(r.shown(v), h, before).0))
+    }
+
+    /// The motion that coordinate `index` of [`Self::delta`] is; `None` for a virtual one.
+    pub fn motion(&self, index: usize) -> Option<MotionRef> {
+        match self.coordinates.get(index) {
+            Some(&(joint, component)) => Some(MotionRef { joint, component }),
+            None => index
+                .checked_sub(self.coordinates.len() + self.virtual_count)
+                .and_then(|k| self.followers.get(k).copied()),
+        }
+    }
+
+    /// Where the followers of coordinate `index` stand among the coordinates of [`Self::delta`].
+    fn followed_by(&self, index: usize) -> Vec<usize> {
+        let first = self.coordinates.len() + self.virtual_count;
+        if index >= self.coordinates.len() || self.followers.is_empty() {
+            return Vec::new();
+        }
+        let of = self.motion(index).map(|m| self.walk.followers(m));
+        let of = of.unwrap_or_default();
+        (self.followers.iter().enumerate())
+            .filter(|(_, m)| of.contains(m))
+            .map(|(k, _)| first + k)
+            .collect()
+    }
+
+    /// [`FastWalk::rates`] of the independent coordinate `index` at the coupled pose `q`.
+    pub fn rates(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        index: usize,
+        before: bool,
+    ) -> Option<(Vec<Vec<f64>>, bool)> {
+        let m = self.motion(index)?;
+        let (rates, mut jumps) = self.walk.rates(design, q, m, before, None)?;
+        // The geometry itself jumps too where a path that one of them goes along has a joint.
+        for m in std::iter::once(m).chain(self.followers.iter().copied()) {
+            if *m.get(&rates)? != 0.0 {
+                let path = crate::path_rail::of_joint(design, m.joint);
+                let at = *m.get(q)?;
+                jumps |= path.is_some_and(|r| r.frames.0.difference(r.shown(at), 0.0, before).1);
+            }
+        }
+        Some((rates, jumps))
+    }
+
+    /// How far along `direction` of the independent coordinates, whose train turns at `rates` with it, the pose `q` can go
+    /// before a law or a rack ends, at most `most`.
+    pub fn room(&self, design: &Design, q: &[Vec<f64>], rates: &[Vec<f64>], most: f64) -> f64 {
+        let ends = self.walk.couplings.iter().filter_map(|c| {
+            let m = match (c.prescribed, c.inverse) {
+                (Some((_, leader)), _) => leader,
+                (None, Some(_)) => c.follower,
+                (None, None) => return None,
+            };
+            let (lo, hi) = design.motion_coordinate(m.slot(design)).range?;
+            let (at, rate) = (*m.get(q)?, *m.get(rates)?);
+            let end = if rate > 0.0 { hi } else { lo };
+            (rate != 0.0).then(|| ((end - at) / rate).max(0.0))
+        });
+        ends.fold(most, f64::min)
+    }
+
+    /// Expand the independent coordinates before placing or measuring any member.
+    pub fn couple(&self, design: &Design, q: &mut [Vec<f64>]) -> Option<()> {
+        self.walk.couple(design, q)
     }
 
     pub fn placements(
@@ -1493,11 +1725,11 @@ impl StaticsWalk {
     }
 
     /// The members coordinate `index` (a joint coordinate of [`Self::coordinates`], or past
-    /// them a virtual one) moves: the children of the tree edges below the edges it turns.
+    /// them a virtual one) moves with all that follows it: the children of the tree edges below the edges they turn.
     pub fn moved_by(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
-        self.reach
-            .get(index)
-            .into_iter()
+        std::iter::once(index)
+            .chain(self.followed_by(index))
+            .filter_map(|i| self.reach.get(i))
             .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
     }
 
@@ -1515,12 +1747,17 @@ impl StaticsWalk {
             .filter(|c| parted(c.member_a, c.member_b))
             .filter_map(|c| c.joint)
             .flat_map(|j| design.motion_slots(j));
+        let followers = (coordinates.iter())
+            .flat_map(|&i| self.followed_by(i))
+            .filter_map(|i| self.motion(i));
         let all: BTreeSet<usize> = own
-            .map(|&(joint, component)| {
-                if design.mech_joints[joint].kind.table().support {
-                    joint
+            .map(|&(joint, component)| MotionRef { joint, component })
+            .chain(followers)
+            .map(|m| {
+                if design.mech_joints[m.joint].kind.table().support {
+                    m.joint
                 } else {
-                    crate::ir::MotionRef { joint, component }.slot(design)
+                    m.slot(design)
                 }
             })
             .chain(closing)
@@ -1528,28 +1765,21 @@ impl StaticsWalk {
         all.into_iter().collect()
     }
 
-    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint
-    /// coordinate of [`Self::coordinates`], or past them a virtual one), or it can move one
-    /// of the `watched` members: it is virtual (its own row), a driver (its own row), or it
+    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` of [`Self::delta`] itself, or it can
+    /// move one of the `watched` members: it is virtual (its own row), a driver (its own row), or it
     /// moves a member of a loop-closing cut or a watched one. A coordinate for which this is
     /// `false` moves only members no row reads — every row and every watched member's
     /// placement is the same, bit for bit, whatever its value (a placement is composed
     /// along the tree path from the root, and such a coordinate turns no edge on the path to
     /// any of them).
     pub fn observes(&self, index: usize, watched: &[bool]) -> bool {
-        let Some(&(joint, component)) = self.coordinates.get(index) else {
+        let Some(m) = self.motion(index) else {
             return true;
         };
         let Some(reach) = self.reach.get(index) else {
             return true;
         };
-        self.prescribed
-            .iter()
-            .any(|&(_, a, b)| index == a || index == b)
-            || self
-                .drivers
-                .iter()
-                .any(|&(j, c, _)| (j, c) == (joint, component))
+        (self.drivers.iter()).any(|&(j, c, _)| (j, c) == (m.joint, m.component))
             || !reach.cuts.is_empty()
             || reach.edges.iter().any(|&e| {
                 self.walk
@@ -1559,8 +1789,17 @@ impl StaticsWalk {
             })
     }
 
+    /// Per coordinate of [`Self::delta`] whether `seen` holds for it or for one that follows it.
+    pub fn with_followers(&self, seen: &[bool]) -> Vec<bool> {
+        let at = |i: usize| seen.get(i).copied().unwrap_or(true);
+        (0..seen.len())
+            .map(|i| at(i) || self.followed_by(i).into_iter().any(at))
+            .collect()
+    }
+
     /// The placements and constraints after coordinate `index` (a joint coordinate of
-    /// [`Self::coordinates`], or past them a virtual one) alone moved from the sample
+    /// [`Self::coordinates`], or past them a virtual one, or past those one of [`Self::followers`]) alone moved, without
+    /// what follows it, from the sample
     /// `base_p` / `base_rows` was taken at: `q` / `virtual_q` are the moved coordinates.
     /// Only the members below the edges that coordinate turns are placed again, and only
     /// the cuts between them measured again — the very computation of a full walk
@@ -1577,10 +1816,9 @@ impl StaticsWalk {
         let mut p = base_p.to_vec();
         let mut out = base_rows.to_vec();
         let Some(reach) = self.reach.get(index) else {
-            return (
-                self.placements(design, q, virtual_q),
-                self.constraints(q, base_p, virtual_q),
-            );
+            let placements = self.placements(design, q, virtual_q);
+            let constraints = self.constraints(q, &placements, virtual_q);
+            return (placements, constraints);
         };
         for &e in &reach.edges {
             FastWalk::place_edge(design, &self.walk.tree[e], q, virtual_q, &mut p);
@@ -2002,14 +2240,9 @@ pub fn rack_drive_diagnostics(
             // silently.
             Err(NoTies::Absent { .. } | NoTies::Untied(_) | NoTies::Taken(_)) => continue,
         };
-        let range = match ways.range(design, ties.travel()) {
+        let range = match ways.checked_range(design, ties.travel(), d.span) {
             Ok(range) => range,
-            Err(why) => {
-                let mut error =
-                    Diagnostic::error(format!("`rack_drive`: {why}"), d.span).with_code("E0777");
-                if let Some(m) = design.mech_joints.get(ties.rail) {
-                    error = error.with_label(Label::new(m.span, "the travel allowed here"));
-                }
+            Err(error) => {
                 out.push(error);
                 continue;
             }
@@ -2596,7 +2829,7 @@ pub(crate) fn levenberg_marquardt(
     iterations: usize,
 ) -> usize {
     let n = unknowns.len();
-    walk.backdrive_cuts(design,q,unknowns);
+    walk.backdrive_cuts(design, q, unknowns);
     let mut r = walk.residuals(design, q);
     let mut cost: f64 = r.iter().map(|v| v * v).sum();
     let mut lambda = 1e-6;
@@ -2646,7 +2879,8 @@ pub(crate) fn levenberg_marquardt(
                 }
                 let (a, b) = (q[m.joint][m.component], trial[m.joint][m.component]);
                 a != b
-                    && (design.motion_coordinate(m.slot(design))
+                    && (design
+                        .motion_coordinate(m.slot(design))
                         .range
                         .is_some_and(|(lo, hi)| b < lo || b > hi)
                         || law
@@ -2749,7 +2983,10 @@ pub(crate) fn loose_link(
         if matches!(spec.kind, MechKind::Motions(_)) {
             for i in 0..coordinate_count(spec.kind) {
                 let c = spec.coordinate(i);
-                let motion = MotionRef { joint, component: i };
+                let motion = MotionRef {
+                    joint,
+                    component: i,
+                };
                 if c.range.is_none() && c.at.is_none() && walk.coupling(motion).is_none() {
                     unknowns.push((joint, i));
                 }

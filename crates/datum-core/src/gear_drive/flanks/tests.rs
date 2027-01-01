@@ -17,6 +17,7 @@ fn gear(teeth: u32, backlash: f64) -> Gear {
             ring: false,
         },
         worm: None,
+        bevel: None,
     }
 }
 
@@ -46,11 +47,13 @@ fn sides(of: &Gear, z: impl Fn(usize, [f64; 2]) -> [f64; 2]) -> TriMesh {
 }
 
 #[test]
-fn a_whole_gear_has_one_kind_of_flank_from_the_base_circle_to_the_tip() {
+fn a_whole_gear_has_one_kind_of_flank_from_the_rack_tangency_to_the_tip() {
     for of in [gear(18, 0.0), gear(18, 0.2), gear(60, 0.0)] {
-        // Module 1, 20 deg: the flank begins at the base circle or, in a large gear, at the root.
+        // On the base tangent the cutting line ends at pitch minus h / sin α.
         let z = f64::from(of.teeth);
-        let from = (0.5 * z * 20f64.to_radians().cos()).max(0.5 * z - 1.25);
+        let (s, c) = 20f64.to_radians().sin_cos();
+        let h = 1.25 - 0.38 * (1.0 - s);
+        let from = (0.5 * z * c).hypot(0.5 * z * s - h / s);
         let stand = Transform::translation(3.0, -2.0, 7.0)
             .compose(&Transform::rotation(1.0, 2.0, 0.5, 0.7).expect("an axis"));
         let mut mesh = sides(&of, |_, _| [0.0, 4.0]);
@@ -169,36 +172,28 @@ fn leaning(twist: f64) -> Gear {
     of
 }
 
-// Value: protects=a helical gear that is faced down reaches as far out as what is left of it, not as its whole blank would;
-// fails_when=the flats of the whole blank are taken off; why_new=found by a second reader; seam=built
-// Expected by hand: the section turns by 0.24 rad over 8.8 mm in two parts of 0.12, on straight lines between its copies. So
-// at the part p of one it is as large as sqrt((1 - p + p cos 0.12)^2 + (p sin 0.12)^2): at 0.4 of 4.4 mm 1 - 0.000594.
 #[test]
-fn a_helical_gear_that_is_faced_down_reaches_as_far_as_what_is_left() {
+fn the_screw_keeps_the_same_tip_after_facing() {
+    // At 0.4 mm and 4.4 mm, turn the vertices of a 0.4 mm thick
+    // slice about Z. The radius is 20/2 + 1 at either end.
     let of = leaning(0.2399);
-    let left = vec![Strip {
-        r: [9.5, 10.619],
-        z: vec![[0.0, 0.4]],
-    }];
-    let got = built(left, &of);
-    let [strip] = &got[..] else {
-        panic!("{got:?}");
-    };
-    assert!((strip.r[0] - 9.5).abs() < 1e-9, "{strip:?}");
-    assert!(
-        (strip.r[1] - 10.619 * (1.0 - 0.000594)).abs() < 1e-5,
-        "{strip:?}"
-    );
-    assert_eq!(strip.z, [[0.0, 0.4]]);
+    for foot in [0.0, 4.0] {
+        let mut mesh = sides(&of, |_, _| [foot, foot + 0.4]);
+        for p in &mut mesh.positions {
+            let (s, c) = (0.2399 * p[2] / 8.8).sin_cos();
+            *p = [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+        }
+        let got = Flanks::of(&of, &mesh, &Transform::IDENTITY);
+        for f in got.kinds {
+            let last = f.last().expect("tip");
+            assert!((last.r[1] - 11.0).abs() < 1e-8);
+            assert_eq!(last.z, [[foot, foot + 0.4]]);
+        }
+    }
 }
 
-// Value: protects=no height of a helical flank is counted twice where the flank changes in steps finer than the difference of its
-// sections; fails_when=the stretch between two strips lies over the next one; why_new=found by a second reader; seam=built
-// Expected: the steps are 0.65 and 0.75 mm high by turns, so never more than 0.75 mm of width are there, and the strips lie
-// side by side.
 #[test]
-fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
-    let of = leaning(0.2399);
+fn fine_steps_in_a_flank_are_not_counted_twice() {
     let steps = (0..15).map(|k| Strip {
         r: [
             10.224 + 0.008 * f64::from(k),
@@ -211,7 +206,7 @@ fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
         z: vec![[0.0, 1.1]],
     }];
     flank.extend(steps);
-    let got = built(flank, &of);
+    let got = by_height(&flank, [], |_, r| r);
     // Side by side, and without a gap.
     assert!(
         got.array_windows().all(|[a, b]| a.r[1] == b.r[0]),
@@ -224,7 +219,7 @@ fn steps_finer_than_the_shrinkage_are_not_counted_twice() {
     }
     // Nothing is lost inside: 0.65 mm are there from the first to the last step.
     let to = got.last().expect("a strip").r[1];
-    assert!(to > 10.344 * (1.0 - 0.0012), "{got:?}");
+    assert!((to - 10.344).abs() < 1e-9, "{got:?}");
     let mut inside = got.iter().filter(|s| s.r[0] >= 9.5 && s.r[1] < 10.33);
     assert!(
         inside.all(|s| s.z[0][0] <= 0.0 && s.z[0][1] >= 0.65),
@@ -298,7 +293,8 @@ fn a_thread_is_there_as_far_as_its_triangles_go() {
 
 // Value: protects=a flat that is cut across a thread is not its flank, though its corners lie on it; fails_when=only the corners are asked;
 // why_new=found by a second reader; seam=threads. The corners (radius, height in mm) are those of the flat, which lies 0.12 mm inside of the
-// thread in the middle; the small triangle lies some 0.0005 mm beside the flank.
+// thread in the middle. At the midpoint of the first and last vertices, substitution in the helical involute
+// gives 0.00729 mm off with the end at 1.40 mm, 0.00216 mm with it at 1.36 mm.
 #[test]
 fn a_flat_on_a_thread_is_not_its_flank() {
     let worm = Worm {
@@ -332,7 +328,87 @@ fn a_flat_on_a_thread_is_not_its_flank() {
             flanks.kinds.iter().any(|k| !k.is_empty())
         })
     };
-    let small = [[5.56, 1.32], [5.62, 1.35], [5.58, 1.40]];
-    assert!(read(small).contains(&true), "the flank itself is read");
+    let small = |end| [[5.56, 1.32], [5.62, 1.35], [5.58, end]];
+    assert!(
+        read(small(1.36)).contains(&true),
+        "the flank itself is read"
+    );
+    assert_eq!(read(small(1.40)), [false; 2]);
     assert_eq!(read([[5.56, 1.32], [6.10, 1.76], [5.75, 2.13]]), [false; 2]);
+}
+
+#[test]
+fn a_flat_joining_two_bevel_generators_is_not_an_involute() {
+    // Miter gear, pitch radius 10, cone distance 10 sqrt(2). Roll a
+    // great circle off the base cone and intersect each generator with
+    // the two end planes, x + z = sqrt(2) times the cone distance.
+    let pitch = PI / 4.0;
+    let base = (pitch.sin() * 20f64.to_radians().cos()).asin();
+    let distance = 10.0 / pitch.sin();
+    let tip = pitch + (1.0 / distance).atan();
+    let phi = |t: f64| {
+        (t.cos() / base.cos()).min(1.0).acos() / base.sin() - (base.tan() / t.tan()).min(1.0).acos()
+    };
+    let gear = Gear::new(
+        ShapeId(0),
+        ShapeId(0),
+        AnyGear::Bevel(crate::gear::bevel::BevelGear {
+            module: 1.0,
+            teeth: 20,
+            pressure_angle: 20f64.to_radians(),
+            width: 4.0,
+            cone_angle: pitch,
+            backlash: 0.0,
+        }),
+    );
+    let read = |part: f64| {
+        let ray = |t: f64, z: f64| {
+            let angle = PI / 40.0 + phi(pitch) - phi(t);
+            let unit = [t.sin() * angle.cos(), t.sin() * angle.sin(), t.cos()];
+            unit.map(|v| v * (distance - z) / (unit[0] * pitch.sin() + unit[2] * pitch.cos()))
+        };
+        let to = base + part * (tip - base);
+        let mesh = TriMesh {
+            positions: vec![ray(base, 0.0), ray(to, 0.0), ray(to, 4.0), ray(base, 4.0)],
+            tris: vec![[0, 1, 2], [0, 2, 3]],
+        };
+        let got = Flanks::of(&gear, &mesh, &Transform::IDENTITY);
+        !got.kinds[got.of[0][0]].is_empty()
+    };
+    // Substituting each chord midpoint in the spherical involute:
+    // about 0.0031, 0.050 and 0.102 mm off along the normal.
+    assert_eq!([read(0.10), read(0.63), read(1.0)], [true, false, false]);
+}
+
+#[test]
+fn involute_chords_are_limited_by_the_finished_mesh_deviation() {
+    // At 20 and 26 degrees on a radius-10 pitch involute the
+    // midpoint of the chord is 0.00762 mm inside along the base
+    // tangent. At 20 and 24 degrees it is only 0.00313 mm inside.
+    let pressure = 20_f64.to_radians();
+    let inv = |a: f64| a.tan() - a;
+    for helix in [0.0, 20_f64.to_radians(), -20_f64.to_radians()] {
+        let mut of = gear(20, 0.0);
+        of.form.helix_angle = helix;
+        let on = |angle: f64, z: f64| {
+            let r = 10.0 * pressure.cos() / angle.cos();
+            let t = PI / 40.0 + inv(pressure) - inv(angle) + z * helix.tan() / 10.0;
+            [r * t.cos(), r * t.sin(), z]
+        };
+        let read = |end: f64| {
+            let a = end.to_radians();
+            let mesh = TriMesh {
+                positions: vec![
+                    on(pressure, 0.0),
+                    on(a, 0.0),
+                    on(a, 0.04),
+                    on(pressure, 0.04),
+                ],
+                tris: vec![[0, 2, 1], [0, 3, 2]],
+            };
+            let got = Flanks::of(&of, &mesh, &Transform::IDENTITY);
+            !got.kinds[got.of[0][0]].is_empty()
+        };
+        assert_eq!([read(24.0), read(26.0)], [true, false], "{helix}");
+    }
 }

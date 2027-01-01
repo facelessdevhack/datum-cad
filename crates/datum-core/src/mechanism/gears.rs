@@ -694,7 +694,7 @@ impl Loose {
 pub(crate) fn crossed(design: &Design, graph: &AssemblyGraph) -> Vec<[usize; 2]> {
     let crossed = |w: &Way| {
         let drive = design.gear_drives.get(w.drive)?;
-        drive.crosses(&w.frames).then_some(w.members)
+        (drive.bevel_pair().is_some() || drive.crosses(&w.frames)).then_some(w.members)
     };
     ways(design, graph).iter().filter_map(crossed).collect()
 }
@@ -855,6 +855,94 @@ pub(crate) fn turns_until_home(
     free.iter().find(|f| f.pivot == pivot)?.turns.map(|t| t.0)
 }
 
+/// Fastest turn in a train, per mm or rad of one joint and per rad its path frame turns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct Rate {
+    pub run: f64,
+    pub bend: f64,
+}
+
+impl Rate {
+    /// A joint with itself.
+    pub const ONE: Rate = Rate {
+        run: 1.0,
+        bend: 0.0,
+    };
+
+    pub fn turn(self, rail: Option<&crate::path_rail::PathRailSpec>, a: f64, b: f64) -> f64 {
+        let path = rail.filter(|_| self.bend > 0.0);
+        let turning = path.map_or(0.0, |r| {
+            r.frames
+                .0
+                .turning(r.shown(a), r.shown(b))
+                .unwrap_or(f64::INFINITY)
+        });
+        self.over((b - a).abs(), turning)
+    }
+
+    /// Maximum radians over a travel and a path-frame turn, both nonnegative.
+    pub(crate) fn over(self, travel: f64, turning: f64) -> f64 {
+        let run = self.run * travel;
+        if self.bend == 0.0 {
+            run
+        } else {
+            run + self.bend * turning
+        }
+    }
+}
+
+impl FastWalk {
+    /// The fastest turn that the train's teeth give with `j`, the other joints still. (What a `couple` turns has no one
+    /// rate and is not in it.)
+    pub(crate) fn fastest(&self, design: &Design, j: MotionRef) -> Rate {
+        let own = match design.mech_joints.get(j.joint).map(|m| m.kind) {
+            Some(kind) if kind.table().axial_turn() => 1.0,
+            _ => 0.0,
+        };
+        let rates = self
+            .couplings
+            .iter()
+            .filter(|c| c.inverse.is_none() && c.follows(j));
+        rates.filter_map(|c| c.rate(design, j, &|_| true)).fold(
+            Rate {
+                run: own,
+                bend: 0.0,
+            },
+            |m, Rate { run, bend }| Rate {
+                run: run.max(m.run),
+                bend: bend.max(m.bend),
+            },
+        )
+    }
+
+    /// How each coordinate changes (mm, rad) per unit of `of` alone with everything that follows it, and whether that
+    /// jumps at `q`: a corner of a table or a joint of a path lies there. `before`: where it jumps, as it comes from
+    /// lower values of `of`, otherwise as it goes on to higher ones. `unknown`: for a follower without a rate at `q`
+    /// (`None`: then there is no answer).
+    pub(crate) fn rates(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        of: MotionRef,
+        before: bool,
+        unknown: Option<f64>,
+    ) -> Option<(Vec<Vec<f64>>, bool)> {
+        let mut rates: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
+        *of.get_mut(&mut rates)? = 1.0;
+        let mut jumps = false;
+        for c in &self.couplings {
+            let (rate, jump) = match (c.tangent(design, q, &rates, before), unknown) {
+                (Some(known), _) => known,
+                (None, Some(rate)) => (rate, false),
+                (None, None) => return None,
+            };
+            *c.follower.get_mut(&mut rates)? = rate;
+            jumps |= jump;
+        }
+        Some((rates, jumps))
+    }
+}
+
 impl Coupling {
     pub(crate) fn prescribed(i: usize, law: &super::couple::Couple) -> Self {
         Self {
@@ -935,49 +1023,49 @@ impl Coupling {
         self.coordinate(design, self.turn(design, at))
     }
 
-    /// Signed derivative along the current input direction (mm and radians).
+    /// Its signed rate (mm, rad) where its sources change at `rates`, and whether that jumps at `q`
+    /// ([`FastWalk::rates`], also for `before`). A source at rest has no part in it.
     pub(crate) fn tangent(
         &self,
         design: &Design,
         q: &[Vec<f64>],
         rates: &[Vec<f64>],
-    ) -> Option<f64> {
+        before: bool,
+    ) -> Option<(f64, bool)> {
+        let moving = |m: MotionRef| m.get(rates).copied().filter(|rate| *rate != 0.0);
         if let Some((i, m)) = self.prescribed {
-            let at = m.get(q)?;
-            return Some(design.couples.get(i)?.law.derivative(*at)? * m.get(rates)?);
+            let Some(rate) = moving(m) else {
+                return Some((0.0, false));
+            };
+            let law = &design.couples.get(i)?.law;
+            let (slope, corner) = law.derivative(*m.get(q)?, before == (rate > 0.0))?;
+            return Some((slope * rate, corner));
         }
-        let straight = |r: &Rolled| {
-            design
-                .rack_drives
-                .get(r.drive)
-                .is_some_and(|d| d.frames.straight())
+        let mut jumps = false;
+        // mm of roll per mm of the carriage of `r`, which goes along its path in the sense `along`.
+        let mut roll = |r: &Rolled, along: f64| -> Option<(f64, f64)> {
+            let d = design.rack_drives.get(r.drive)?;
+            let u = *r.rail.get(q)?;
+            let side = before == (r.way * along > 0.0);
+            let (rate, jump) = d.roll_rate(r.home + r.way * u, side)?;
+            jumps |= jump;
+            Some((rate, d.pitch_radius()))
         };
-        if self.racks.iter().chain(&self.inverse).all(straight) {
-            let mut rate = 0.0;
-            for &(m, by) in &self.of {
-                rate += m.get(rates)? * by;
-            }
-            for r in &self.racks {
-                rate +=
-                    *r.rail.get(rates)? * r.way * r.by / design.rack_drives[r.drive].pitch_radius();
-            }
-            if let Some(r) = self.inverse {
-                rate *= r.way * design.rack_drives[r.drive].pitch_radius();
-            }
-            return Some(rate);
+        let mut turn = 0.0;
+        for &(m, by) in &self.of {
+            turn += by * moving(m).unwrap_or(0.0);
         }
-        let value = self.value(design, q)?;
-        [super::FD_STEP, -super::FD_STEP]
-            .into_iter()
-            .find_map(|step| {
-                let mut moved = q.to_vec();
-                for (row, ds) in moved.iter_mut().zip(rates) {
-                    for (v, d) in row.iter_mut().zip(ds) {
-                        *v += step * d;
-                    }
-                }
-                Some((self.value(design, &moved)? - value) / step)
-            })
+        for r in &self.racks {
+            if let Some(u) = moving(r.rail) {
+                let (rate, radius) = roll(r, u)?;
+                turn += u * r.way * r.by * rate / radius;
+            }
+        }
+        if let Some(r) = self.inverse.filter(|_| turn != 0.0) {
+            let (rate, radius) = roll(&r, r.way * turn)?;
+            turn *= r.way * radius / rate;
+        }
+        turn.is_finite().then_some((turn, jumps))
     }
 
     /// How far it turns with pivot `j` alone, exactly. Axial terms need not have a period.
@@ -997,7 +1085,7 @@ impl Coupling {
         design: &Design,
         j: MotionRef,
         still: &dyn Fn(MotionRef) -> bool,
-    ) -> Option<(f64, f64)> {
+    ) -> Option<Rate> {
         if self.prescribed.is_some() || self.sources().any(|s| s != j && !still(s)) {
             return None;
         }
@@ -1011,7 +1099,10 @@ impl Coupling {
             run += by;
             bend += by.abs() * x.hypot(y).hypot(d.pitch_z);
         }
-        Some((run.abs(), bend))
+        Some(Rate {
+            run: run.abs(),
+            bend,
+        })
     }
 }
 
@@ -1040,7 +1131,7 @@ fn mesh(
     let senses = senses.ok_or_else(|| {
         let nowhere = "both gears turn about one axis, so their teeth meet nowhere: put them beside each other";
         // (Crossed shafts that are none, or that meet.)
-        let why = drive.misfit(&frames).filter(|_| drive.crosses(&frames));
+        let why = drive.misfit(&frames).filter(|_| drive.bevel_pair().is_some() || drive.crosses(&frames));
         wrong(why.map_or(nowhere.into(), |(_, why)| why))
     })?;
     let passed = way.iter().flat_map(|(e, _)| [e.parent, e.child]).collect();
@@ -1413,17 +1504,37 @@ impl RackWays {
         }
     }
 
+    pub(super) fn checked_range(
+        &self,
+        design: &Design,
+        rail: MotionRef,
+        span: crate::span::Span,
+    ) -> Result<Option<(f64, f64)>, Diagnostic> {
+        self.range(design, rail).map_err(|why| {
+            let mut error =
+                Diagnostic::error(format!("`rack_drive`: {why}"), span).with_code("E0777");
+            if let Some(m) = design.mech_joints.get(rail.joint) {
+                error = error.with_label(Label::new(m.span, "the travel allowed here"));
+            }
+            error
+        })
+    }
+
     pub(crate) fn of(design: &Design, graph: &AssemblyGraph) -> RackWays {
         if graph.racks.is_empty() {
             return RackWays::default();
         }
         let couplings = Train::drawn(design, graph).couplings(&Order { design, set: &[] });
+        Self::from_couplings(design, &couplings)
+    }
+
+    pub(super) fn from_couplings(design: &Design, couplings: &[Coupling]) -> RackWays {
         let way = |c: &Coupling| {
             let r = c.inverse?;
             let d = design.rack_drives.get(r.drive)?;
             let joint = design.mech_joints.get(r.rail.joint)?;
             let (lo, hi) = joint.coordinate(r.rail.component).range?;
-            let [a, b] = reached_motions(design, &[(c.follower, 1)], &couplings)?;
+            let [a, b] = reached_motions(design, &[(c.follower, 1)], couplings)?;
             let end = |turn: f64| {
                 c.coordinate(design, turn).ok_or_else(|| {
                     let show = |u| super::reported(design, r.rail.joint, r.rail.component, u);
@@ -1527,9 +1638,8 @@ impl Train {
     /// Of the machine as it is drawn.
     fn drawn(design: &Design, graph: &AssemblyGraph) -> Train {
         let drawn = super::drawn(design);
-        let (solved, _) = crate::assembly::walk_with(design, graph, &drawn);
-        let tree = FastWalk::build(design, graph, &drawn).tree;
-        Train::of(design, graph, &tree, &solved)
+        let (walk, solved) = FastWalk::at(design, graph, &drawn, None);
+        Train::of(design, graph, &walk.tree, &solved)
     }
 
     /// Read off the members as they stand in `solved`, joined by `tree`.
@@ -1698,7 +1808,9 @@ pub(crate) fn diagnostics(
     {
         return Vec::new();
     }
-    let walk = FastWalk::build(design, graph, &super::drawn(design));
+    // (Only with the laws is it known that one of them contradicts the train.)
+    let leaders = (!design.couples.is_empty()).then_some(&[][..]);
+    let (walk, _) = FastWalk::at(design, graph, &super::drawn(design), leaders);
     let train = Train::of(design, graph, &walk.tree, solved);
     let turns = super::turning::Turns::of(design, graph, solved);
     let racks = train.axial_ways(design, graph);
@@ -1780,7 +1892,7 @@ pub(crate) fn diagnostics(
     let mut fuel = crate::eval::DEFAULT_FUEL;
     for law in super::couple::in_assembly(design, graph) {
         if !design.rack_drives.is_empty() || ranges.contains_key(&law.leader) {
-            if let Err(d) = law.propagate(design, &mut ranges,&mut fuel) {
+            if let Err(d) = law.propagate(design, &mut ranges, &mut fuel) {
                 out.push(d);
             }
         }
@@ -1829,7 +1941,8 @@ pub(crate) fn diagnostics(
             out.push(law.conflict("a `gear_drive` already ties this motion", drive.span));
             continue;
         };
-        let (lo, hi) = design.motion_coordinate(leader.slot(design))
+        let (lo, hi) = design
+            .motion_coordinate(leader.slot(design))
             .range
             .unwrap_or((0., std::f64::consts::TAU));
         let same = law
@@ -1873,6 +1986,9 @@ fn phase_diagnostics(phases: Vec<(Meshing, Option<Diagnostic>)>) -> Vec<Diagnost
     for (i, (first, wrong)) in phases.iter().enumerate() {
         for (j, (second, also)) in phases.iter().enumerate().skip(i + 1) {
             if (wrong.is_none() && also.is_none()) || told[i] || told[j] {
+                continue;
+            }
+            if first.drive.bevel_pair().is_some() || second.drive.bevel_pair().is_some() {
                 continue;
             }
             if let Some(why) = planets::between(first, second) {

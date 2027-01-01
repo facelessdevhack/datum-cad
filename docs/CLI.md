@@ -50,7 +50,8 @@ of its own, with its text behind it.
 
 Messages that say the same about several places, apart from numbers and quoted names, stand together. The first one is written in
 full. Each further one is a line with its place and, where they are not all alike, its own numbers and names. An error shows its
-source line each time.
+source line each time. When the same obligation at one source location yields different measurements
+in different poses, each result is printed in full.
 
 ```text
 [W0486] Warning: polygon_profile has 12 consecutive vertices on a circle (centre (0.000000, 0.000000) mm, radius 20.000000 mm, span 360.000deg). Use circle_profile(diameter) for an exact curve
@@ -119,7 +120,7 @@ the report refer to each element without repeating the call that made the parts.
 
 An order written in the source is checked as given. A blocked step exits 1 and identifies
 the member, the obstruction and the leg. An undecided measurement exits 3.
-See [Stating the mounting order](../LANGUAGE.md#stating-the-mounting-order-with-steps-and-way).
+See [Stating the mounting order](../LANGUAGE.md#95-mechanism-assemblies--printed-screws-pivots-slides-rests-poses).
 
 `--no-order` skips the search where the source omits an order. The other checks still count,
 including bolt length, hole and thread engagement. A covered bolt leaves tool access open.

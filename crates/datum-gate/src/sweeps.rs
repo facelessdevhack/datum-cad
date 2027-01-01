@@ -128,7 +128,11 @@ pub fn print_motion_on(
             }
         }
         for (k, q, v) in &s.out_of_range {
-            let witness = if design.couples.iter().any(|c| c.follower == design.motion_ref(*k)) {
+            let witness = if design
+                .couples
+                .iter()
+                .any(|c| c.follower == design.motion_ref(*k))
+            {
                 Shown::of(design, driver).witness(*q)
             } else {
                 unit(*q)

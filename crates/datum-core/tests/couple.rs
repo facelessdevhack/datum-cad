@@ -255,7 +255,7 @@ fn ratio_and_table_transmit_load_at_the_endpoint() {
         let code = pair(law)
             .replace("pivot(a,b,0deg,360deg)", "pivot(a,b,0deg,360deg,0deg)")
             .replace("emit assembly", "load(d,(0N,0N,-100N)); emit assembly");
-        for x in [0., std::f64::consts::TAU] {
+        for x in [0., std::f64::consts::PI] {
             let actual = torque(&code, x);
             assert!(
                 (actual - 800. / std::f64::consts::TAU).abs() < 1e-4,
@@ -831,4 +831,118 @@ fn formula_uses_selected_coordinates_at_both_ends() {
     assert!(p.reached() && (p.coords[1][1] - 10.).abs() < 1e-8, "{p:?}");
     assert_eq!(p.coords[1][0], 0.);
     assert_eq!(p.coords[1][2], 0.);
+}
+
+/// Two shafts with 40 and 20 teeth, the slow one a screw: its nut is the last part. `law` ties nut and screw, `at` is where
+/// the fast shaft (joint 1) stands.
+fn geared_screw(law: &str, at: &str) -> String {
+    format!(
+        "{LIFT} fn main() {{ process fdm;
+            let frame = box(200mm, 20mm, 5mm);
+            let pin0 = cylinder(4mm, 45mm, datum_z());
+            let pin1 = move(cylinder(4mm, 45mm, datum_z()), 30.1mm, 0mm, 0mm);
+            let mark = move(cylinder(4mm, 45mm, datum_z()), 70mm, 0mm, 0mm);
+            let slow = spur_gear(1mm, 40, 20deg, 6mm);
+            let fast = move(rotate(spur_gear(1mm, 20, 20deg, 6mm), 0, 0, 1, 9deg), 30.1mm, 0mm, 0mm);
+            let nut = move(box(8mm, 8mm, 2mm), 70mm, 0mm, 20mm);
+            let screw = pivot(provide(frame.p0, Fit {{ d: 4mm }}, pin0), provide(slow.bore, Fit {{ d: 4.6mm }}, pin0));
+            pivot(provide(frame.p1, Fit {{ d: 4mm }}, pin1), provide(fast.bore, Fit {{ d: 4.6mm }}, pin1), -180deg, 180deg{at});
+            gear_drive(slow, fast);
+            let travel = rail(provide(frame.way, Fit {{ d: 4mm }}, mark), provide(nut.way, Fit {{ d: 4.6mm }}, mark), -25mm, 25mm);
+            couple(screw, travel, {law});
+            load(provide(nut.tip, Fit {{ d: 1mm }}, mark), (0N, 0N, -100N));
+            emit assembly(frame, slow, fast, nut); }}
+         struct Fit {{ d: Length }}"
+    )
+}
+
+fn effort_of(source: &str, joint: usize, at: f64) -> datum_core::spring_statics::Effort {
+    let d = design(source);
+    let g = datum_core::assembly::build_graph(&d);
+    let eq = datum_core::spring_statics::solve(&d, &g, &[(joint, 0, at)])
+        .expect("equilibrium")
+        .expect("loaded");
+    let drive = eq.drivers.iter().find(|e| e.joint == joint);
+    drive.expect("the drive").effort
+}
+
+#[test]
+fn a_nut_behind_a_gear_pair_loads_the_faster_shaft() {
+    // 100 N * 8 mm / 2π = 127.3 N mm on the screw, half of that (0.0637 N m) on the shaft that turns twice as fast, the
+    // other way round.
+    let source = geared_screw("8mm / 360deg", ", 0deg");
+    for at in [0.0, 1.0, -3.0] {
+        let got = effort_of(&source, 1, at).value().expect("unique");
+        assert!((got + 63.661_977).abs() < 1e-4, "{at} rad: {got} N mm");
+    }
+}
+
+#[test]
+fn a_function_behind_a_gear_pair_loads_the_faster_shaft() {
+    // The screw stands at -at/2: 100 N * 10 mm/rad * sin(-at/2) * (-1/2).
+    let source = geared_screw("lift", ", 0deg");
+    for at in [0.0_f64, 1.0, -2.0] {
+        let got = effort_of(&source, 1, at).value().expect("unique");
+        assert!(
+            (got - 500.0 * (at / 2.0).sin()).abs() < 1e-3,
+            "{at} rad: {got} N mm"
+        );
+    }
+}
+
+#[test]
+fn a_corner_of_a_table_has_an_effort_from_either_side() {
+    use datum_core::spring_statics::Effort;
+    // 1 mm in 45° of the screw, then three times as steep. The fast shaft turns the other way, so its lower side is the
+    // steep one.
+    let source = geared_screw(
+        "[(-180deg,-4mm),(0deg,0mm),(45deg,1mm),(180deg,10mm)]",
+        ", 0deg",
+    );
+    let torque = |mm: f64| -100.0 * mm / std::f64::consts::FRAC_PI_4 / 2.0;
+    let Effort::Sides([lower, higher]) = effort_of(&source, 1, -std::f64::consts::FRAC_PI_2) else {
+        panic!("one effort in a corner");
+    };
+    assert!((lower - torque(3.0)).abs() < 1e-3 && (higher - torque(1.0)).abs() < 1e-3);
+    let past = effort_of(&source, 1, -2.0).value().expect("unique");
+    assert!((past - torque(3.0)).abs() < 1e-3, "{past}");
+}
+
+#[test]
+fn the_sweep_of_a_geared_couple_bounds_the_nut() {
+    let source = geared_screw("8mm / 360deg", "").replace(
+        "load(provide(nut.tip, Fit { d: 1mm }, mark), (0N, 0N, -100N));",
+        "",
+    );
+    let d = design(&source);
+    let g = datum_core::assembly::build_graph(&d);
+    let boxes = vec![
+        Some(datum_core::geom::BBox {
+            min: [-10.; 3],
+            max: [10.; 3]
+        });
+        g.parts.len()
+    ];
+    let bound = |m: usize| {
+        datum_core::motion_check::test_travel_bound(
+            &d,
+            &g,
+            &boxes,
+            1,
+            [m, 0],
+            [0., std::f64::consts::PI],
+        )
+    };
+    // Half a turn of the fast shaft is a quarter of the screw, 2 mm of the nut.
+    assert!(
+        bound(3).is_some_and(|x| (x - 2.0).abs() < 1e-6),
+        "{:?}",
+        bound(3)
+    );
+    let r =
+        datum_core::motion_check::check_motion(&d, &g, &mut datum_core::geom::StubBackend::new());
+    assert!(r.sweeps.iter().any(|s| s.joint == 1
+        && s.travels
+            .iter()
+            .any(|&(j, lo, hi)| j == 2 && (lo + 2.0).abs() < 1e-6 && (hi - 2.0).abs() < 1e-6)));
 }

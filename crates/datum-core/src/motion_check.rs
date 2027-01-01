@@ -67,7 +67,9 @@
 //! turns through on the interval ([`along`]). What a loop or a spring ties to a path has only
 //! the poses, and is INDETERMINATE where the path bends to and fro between two samples of the
 //! sweep. An interval is CERTIFIED clear
-//! when its two ends' bounds together exceed that travel, or when no pose in it can gain more
+//! when its two ends' bounds together exceed that travel, or, for two parts that a train of gears
+//! turns past each other about two lines, when their surfaces are shown to keep apart all along
+//! it ([`rolling`]: gears in mesh go far and hardly come nearer to each other), or when no pose in it can gain more
 //! common volume than the allowance leaves (a pose within `δ` of one sharing `v` mm³ shares
 //! at most `v + 2·δ·A`, `A` the moving body's surface within `δ` of the other: a pair parting
 //! from a contact, the interval halved towards it). An interval neither covers is HALVED for
@@ -123,6 +125,7 @@ pub const MOTION_ALLOWANCE_MM3: f64 = 1.0e-2;
 
 mod along;
 mod coupled;
+mod desk;
 pub mod drives;
 pub(crate) mod effort;
 mod free;
@@ -131,6 +134,7 @@ mod nearest;
 mod period;
 mod poses;
 pub mod position;
+mod rolling;
 mod shown;
 mod slide;
 mod springs;
@@ -474,16 +478,12 @@ fn geared_samples(
 ) -> (Vec<f64>, Option<String>) {
     let driver = driver.into();
     let j = driver.joint;
-    let (run, bend) = along::fastest(design, graph, driver);
-    if run <= 0.0 && bend <= 0.0 {
+    let rate = along::fastest(design, graph, driver);
+    if rate.run <= 0.0 && rate.bend <= 0.0 {
         return (qs, None);
     }
-    let rail = along::path_rail(design, j).filter(|_| bend > 0.0);
-    let turning = |a: f64, b: f64| {
-        let turning = rail.map(|r| r.frames.0.turning(r.shown(a), r.shown(b)));
-        turning.map_or(0.0, |t| t.unwrap_or(f64::INFINITY))
-    };
-    let turn = |w: &[f64]| run * (w[1] - w[0]).abs() + bend * turning(w[0], w[1]);
+    let rail = along::path_rail(design, j);
+    let turn = |w: &[f64]| rate.turn(rail, w[0], w[1]);
     let pieces = |w: &[f64]| (turn(w) / SAMPLE_TURN - 1e-9).ceil().max(1.0);
     let need: f64 = qs.windows(2).map(pieces).sum();
     if !need.is_finite() || need >= MAX_SAMPLES as f64 {
@@ -1573,7 +1573,11 @@ pub fn check_motion_with_poses<S: GeometryBackend>(
                 else {
                     continue;
                 };
-                if sweep.moved_with.iter().any(|&s| design.motion_ref(s).joint == joint) {
+                if sweep
+                    .moved_with
+                    .iter()
+                    .any(|&s| design.motion_ref(s).joint == joint)
+                {
                     continue;
                 }
                 let moved = poses.iter().any(|(placed, pose)| {
@@ -2880,10 +2884,11 @@ fn check_pairs(
                 rel: rel_m,
                 own: own.cloned(),
                 samples: samples_for(path, on, own.map_or(qs, |o| &o.qs)).max(bodies.samples),
+                rolling: path.rolling(mover, still),
                 inv,
                 slack,
             };
-            if boxes_apart(&swept, &sbox, 0.1 + slack) {
+            if !path.may_move(on[0], on[1]) && boxes_apart(&swept, &sbox, 0.1 + slack) {
                 // Provably apart over the whole sweep — but a screwed part the view could
                 // not turn (W0771) is boxed at its modeled angle only: at another angle it
                 // may reach the mover, so its pair is listed undecided, never dropped.
@@ -2950,18 +2955,22 @@ fn check_pairs(
         let micros0 = KERNEL_PROBE_MICROS.load(std::sync::atomic::Ordering::Relaxed);
         let mark = backend.arena_mark();
         let mut told = nearest::Told::default();
+        let added0 = ADDED.load(std::sync::atomic::Ordering::Relaxed);
         let r = resolve_pair(backend, t, m.as_ref(), j, &ctx, pose_at, &mut told);
+        let added = ADDED.load(std::sync::atomic::Ordering::Relaxed) - added0;
         if left.is_none() || told.kernel.is_none() {
             told.kernel = None;
             let _ = backend.arena_truncate(mark);
         }
         found.push(told);
-        if t_pair.elapsed().as_secs_f64() > 1.0 {
+        if t_pair.elapsed().as_secs_f64() > 0.1 {
             crate::ride_assembly::note(
                 &format!(
-                    "    motion pair #{} / #{} ({}; meshes {}; {} kernel probes, {:.1} s)",
+                    "    motion pair #{} / #{} ({} + {} samples, {}; meshes {}; {} kernel probes, {:.1} s)",
                     t.i,
                     t.j,
+                    t.rel.len(),
+                    added,
                     match &r {
                         Resolved::Done(p) => format!("{:?}", p.status),
                         Resolved::Contacts(..) => "contacts".into(),
@@ -3043,6 +3052,9 @@ pub const SUBDIVISION_BUDGET: usize = 20_000;
 /// Two bodies that come nearer than this (mm) without touching get [`SUBDIVISION_BUDGET`] once, however far they turn: at such
 /// a gap that is used up within 40 mm of their way, less than any gear goes in a turn.
 const TOO_CLOSE_MM: f64 = 1e-3;
+
+/// Profiling counter (`DATUM_ASSEMBLY_PROFILE=1`): the samples that subdivisions added.
+static ADDED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// How many samples a subdivision may add ([`certify`]).
 #[derive(Clone, Copy)]
@@ -3189,6 +3201,11 @@ trait Sampler {
     /// sweep drives, where that bounds it ([`PathSweep::between`]).
     fn along(&self, _a: &Pt, _b: &Pt) -> Option<PathTravel> {
         None
+    }
+    /// Which of the stretches between two samples, each with its middle, the turning of the two bodies shows to be clear
+    /// ([`rolling`]); empty: it says nothing of any.
+    fn rolled(&mut self, _open: &[[Pt; 3]]) -> Vec<bool> {
+        Vec::new()
     }
     /// A deforming-body proof supplies its own enclosure and may not use the
     /// rigid overlap-growth test. `None` selects the original rigid proof.
@@ -3374,11 +3391,11 @@ fn certify(
         })
     };
     let lim = allowance - crate::discharge::NEAR_BOUNDARY_EPSILON;
-    let mut open: Vec<(Pt, Pt)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
+    let mut next: Vec<(Pt, Pt)> = pts.windows(2).map(|w| (w[0], w[1])).collect();
     for depth in 0..=SUBDIVISION_DEPTH {
         // The intervals of this depth with both ends measured.
-        let mut todo: Vec<(Pt, Pt)> = Vec::with_capacity(open.len());
-        for (a, b) in open.drain(..) {
+        let mut todo: Vec<(Pt, Pt)> = Vec::with_capacity(next.len());
+        for (a, b) in next.drain(..) {
             match (a.rel, b.rel, a.probe, b.probe) {
                 (Some(_), Some(_), Probe::Clear { .. }, Probe::Clear { .. }) => todo.push((a, b)),
                 (Some(_), Some(_), Probe::Clear { .. }, Probe::Collide(_)) if first_hit => {
@@ -3397,8 +3414,44 @@ fn certify(
         let mids = sampler.pose(&qs);
         let last = depth == SUBDIVISION_DEPTH;
         let mut halve: Vec<(Pt, Pt, Pt)> = Vec::new();
-        for ((a, b), m) in todo.into_iter().zip(mids) {
-            if matches!(b.probe, Probe::Collide(_)) {
+        // Each with its middle and with how far the one goes past the other. If two material points meet, their paths in
+        // the common frame together cover both endpoint gaps: that alone separates. Clipping and overlap need the
+        // relative travel.
+        let open: Vec<([Pt; 3], Across, Option<f64>)> = (todo.into_iter().zip(mids))
+            .map(|((a, b), m)| {
+                let (across, approach) = match (a.rel, m.rel, b.rel) {
+                    (Some(ra), Some(rm), Some(rb)) => {
+                        let along = sampler.along(&a, &b);
+                        let across = Across::of(mbox, (&ra, &rm, &rb), along);
+                        (across, along.map(|path| path.approach))
+                    }
+                    _ => (
+                        Across {
+                            travel: None,
+                            resolved: false,
+                        },
+                        None,
+                    ),
+                };
+                ([a, m, b], across, approach)
+            })
+            .collect();
+        let covered = |[a, _, b]: &[Pt; 3], across: &Across, approach: Option<f64>| match (
+            a.probe, b.probe,
+        ) {
+            (Probe::Clear { bound: x, .. }, Probe::Clear { bound: y, .. }) => {
+                across.travel.is_some_and(|t| x + y > t) || approach.is_some_and(|t| x + y > t)
+            }
+            _ => false,
+        };
+        let hits = |pts: &[Pt; 3]| matches!(pts[2].probe, Probe::Collide(_));
+        let left = (open.iter())
+            .filter(|(pts, across, approach)| !hits(pts) && !covered(pts, across, *approach));
+        let left: Vec<[Pt; 3]> = left.map(|(pts, ..)| *pts).collect();
+        let mut rolled = sampler.rolled(&left).into_iter();
+        for (pts, across, approach) in open {
+            let [a, m, b] = pts;
+            if hits(&pts) {
                 if !last && out.added + halve.len() < budget && a.q < m.q && m.q < b.q {
                     halve.push((a, m, b));
                 } else {
@@ -3406,6 +3459,7 @@ fn certify(
                 }
                 continue;
             }
+            let is_clear = covered(&pts, &across, approach) || rolled.next().unwrap_or(false);
             if let Some(proven) = sampler.bounded_interval(&a, &m, &b) {
                 if !proven {
                     if !last && out.added + halve.len() < budget {
@@ -3416,9 +3470,10 @@ fn certify(
                 }
                 continue;
             }
+            if is_clear {
+                continue;
+            }
             let (
-                Some(ra),
-                Some(rb),
                 Probe::Clear {
                     bound: x,
                     overlap: va,
@@ -3429,28 +3484,12 @@ fn certify(
                     overlap: vb,
                     ..
                 },
-            ) = (a.rel, b.rel, a.probe, b.probe)
+            ) = (a.probe, b.probe)
             else {
                 continue;
             };
-            // If two material points meet, their paths in the common frame together
-            // cover both endpoint gaps. Clipping and overlap still need relative travel.
-            let along = sampler.along(&a, &b);
-            if m.rel.is_some() && along.is_some_and(|path| x + y > path.approach) {
-                continue;
-            }
-            let across = m.rel.map_or(
-                Across {
-                    travel: None,
-                    resolved: false,
-                },
-                |rm| Across::of(mbox, (&ra, &rm, &rb), along),
-            );
             let is_coarse = coarse(&a, &m, &b);
             if let Some(t) = across.travel {
-                if x + y > t {
-                    continue;
-                }
                 if grows_within(
                     sampler,
                     &a,
@@ -3488,6 +3527,7 @@ fn certify(
         let mut ms: Vec<Pt> = halve.iter().map(|h| h.1).collect();
         sampler.measure(&mut ms);
         out.added += ms.len();
+        ADDED.fetch_add(ms.len() as u64, std::sync::atomic::Ordering::Relaxed);
         for ((a, _, b), m) in halve.into_iter().zip(ms) {
             match m.probe {
                 Probe::Collide(v) => {
@@ -3495,7 +3535,7 @@ fn certify(
                     if !first_hit {
                         return out;
                     }
-                    open.push((a, m));
+                    next.push((a, m));
                     break;
                 }
                 Probe::Unmeasured => {
@@ -3509,8 +3549,8 @@ fn certify(
                     }
                 }
             }
-            open.push((a, m));
-            open.push((m, b));
+            next.push((a, m));
+            next.push((m, b));
         }
         if out.nearest.is_some_and(|s| s > 0.0 && s < TOO_CLOSE_MM) {
             budget = budget.min(close);
@@ -3937,6 +3977,7 @@ struct PairMeshes {
 /// The kernel side of a pair's probes: the still body clipped to the space the moving one
 /// sweeps through it ([`still_probes`]) — cut up front without meshes, else once a sample the
 /// meshes leave undecided needs the kernel (most pairs never do).
+#[derive(Clone)]
 struct KernelSide {
     clip: Option<(Handle, BBox)>,
     /// The clip is still to be cut (at the first kernel probe).
@@ -3954,6 +3995,7 @@ struct KernelSide {
 }
 
 /// One window of a long sweep's kernel side ([`KernelSide::windows`]).
+#[derive(Clone)]
 struct Window {
     col: BBox,
     /// `None`: not cut yet; `Some(None)`: could not be cut (the whole body is measured);
@@ -4192,6 +4234,29 @@ impl<B: GeometryBackend> Sampler for PairSampler<'_, B> {
 
     fn pose(&mut self, qs: &[f64]) -> Vec<Pt> {
         pose_pts(self.t, self.ctx, self.pose_at, qs)
+    }
+
+    fn rolled(&mut self, open: &[[Pt; 3]]) -> Vec<bool> {
+        use rayon::prelude::*;
+        let Some((rolling, meshes)) = self.t.rolling.as_ref().zip(self.mesh) else {
+            return Vec::new();
+        };
+        let is_clear = |[a, m, b]: &[Pt; 3]| {
+            let (Some(ra), Some(rm), Some(rb)) = (&a.rel, &m.rel, &b.rel) else {
+                return false;
+            };
+            // (Two that touch at both ends are no matter of how they turn.)
+            let is_apart = |p: &Pt| matches!(p.probe, Probe::Clear { bound, .. } if bound > 0.0);
+            (is_apart(a) || is_apart(b))
+                && (rolling.apart(
+                    (meshes, &self.t.mbox),
+                    ([ra, rb], rm),
+                    b.q - a.q,
+                    PROBE_APART_MM,
+                ))
+                .is_some()
+        };
+        open.par_iter().map(is_clear).collect()
     }
 
     fn along(&self, a: &Pt, b: &Pt) -> Option<PathTravel> {
@@ -4500,7 +4565,11 @@ fn collided(
         "`{}` and `{}` collide {when} driver {} ({v:.4}mm³ overlap{with_nut})",
         name(t.i),
         name(t.j),
-        if open { ctx.shown.witness(q) } else { ctx.shown.text(q) }
+        if open {
+            ctx.shown.witness(q)
+        } else {
+            ctx.shown.text(q)
+        }
     );
     result
 }
@@ -5112,6 +5181,7 @@ impl<B: GeometryBackend> Split<'_, '_, B> {
 
 /// One moving pair of a sweep: the still body `s` (the larger), the moving body `m`, their
 /// boxes, the moving body's swept box and its relative pose at each sample.
+#[derive(Clone)]
 struct PairTask {
     i: usize,
     j: usize,
@@ -5127,6 +5197,8 @@ struct PairTask {
     own: Option<std::sync::Arc<period::Own>>,
     /// How many more its subdivision may take ([`certify`]).
     samples: usize,
+    /// How the moving body turns past the still one, where only turning pivots are between them.
+    rolling: Option<rolling::Rolling>,
     /// Whether `m` is `i` (the relative poses are inverted).
     inv: bool,
     /// How far (mm) the moving body may leave its samples' swept box between two samples
@@ -5475,9 +5547,20 @@ fn main() {
         /// How often it was asked for the area.
         asked: usize,
         measured: Vec<f64>,
+        /// Which stretches the turning of the bodies shows to be clear, by the drive in their middle; and those it was
+        /// asked about.
+        rolls: Option<fn(f64) -> bool>,
+        asked_of: Vec<f64>,
     }
 
     impl<F: FnMut(f64) -> Pt> Sampler for Scripted<F> {
+        fn rolled(&mut self, open: &[[Pt; 3]]) -> Vec<bool> {
+            let Some(rolls) = self.rolls else {
+                return Vec::new();
+            };
+            self.asked_of.extend(open.iter().map(|p| p[1].q));
+            open.iter().map(|p| rolls(p[1].q)).collect()
+        }
         fn pose(&mut self, qs: &[f64]) -> Vec<Pt> {
             qs.iter()
                 .map(|&q| Pt {
@@ -5504,7 +5587,35 @@ fn main() {
             area: None,
             asked: 0,
             measured: Vec::new(),
+            rolls: None,
+            asked_of: Vec::new(),
         }
+    }
+
+    // Value: protects=a stretch that the turning of two gears shows to be clear is not measured, and only that one: its
+    // neighbours are; fails_when=the answers are read for other stretches than they were given for; why_new=new;
+    // seam=certify; no_claim=whether the answer is right (rolling::tests, collide::turning)
+    #[test]
+    fn only_what_the_turning_shows_to_be_clear_is_not_measured() {
+        // The first of four stretches is clear by the gaps at its ends, the third by the turning.
+        let gap = |q: f64| if q <= 1.0 { 0.6 } else { 0.4 };
+        let samples: Vec<Pt> = (0..=4)
+            .map(|k| slid(f64::from(k), clear(gap(f64::from(k)))))
+            .collect();
+        let mut s = scripted(|q| slid(q, clear(if q == 3.5 { 0.0 } else { 0.7 })));
+        s.rolls = Some(|q| q == 2.5);
+        let c = certify(
+            &samples,
+            &TAB,
+            [Some(TAB); 2],
+            2,
+            MOTION_ALLOWANCE_MM3,
+            &mut s,
+        );
+        assert_eq!(s.measured, [1.5, 3.5]);
+        // (The halves of the second are clear by their gaps, those of the fourth, which touches in its middle, are not.)
+        assert_eq!(s.asked_of, [1.5, 2.5, 3.5, 3.25, 3.75]);
+        assert_eq!(c.uncertified, Some((3.0, 3.5, Gap::Coarse)));
     }
 
     // Value: protects=a pair whose samples are used up is given up at once; fails_when=every interval that is left is still
@@ -6226,6 +6337,7 @@ fn main() {
             rel: Default::default(),
             own: None,
             samples: SUBDIVISION_BUDGET,
+            rolling: None,
             inv: false,
             slack: 0.0,
         };
@@ -6321,6 +6433,7 @@ fn main() {
                 rel: vec![Some(Transform::IDENTITY)].into(),
                 own: None,
                 samples: SUBDIVISION_BUDGET,
+                rolling: None,
                 inv: false,
                 slack: 0.0,
             };
@@ -6455,6 +6568,7 @@ fn main() {
                 rel: rel.into(),
                 own: None,
                 samples: SUBDIVISION_BUDGET,
+                rolling: None,
                 inv: false,
                 slack: 0.0,
             }

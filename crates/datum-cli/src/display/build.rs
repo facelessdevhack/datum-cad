@@ -168,11 +168,7 @@ fn compile_with(design: &Path, args: &BuildArgs, mut printers: Loaded) -> Compil
                     .collect(),
                 program: r.program,
                 asset_paths: r.asset_paths,
-                diagnostics: r
-                    .diagnostics
-                    .into_iter()
-                    .chain(not_looked_into)
-                    .collect(),
+                diagnostics: r.diagnostics.into_iter().chain(not_looked_into).collect(),
                 design: r.design,
                 joints: r.joints,
                 sought: Vec::new(),
@@ -1172,9 +1168,10 @@ fn viewer_reports_a_link_with_drag_coordinates() {
     };
     let compiled = compile_for_viewer(&path, &args);
     let (design, _) = compiled.emitted().expect("lift");
-    assert!(!compiled.diagnostics.iter().any(|d| {
-        d.code.as_deref() == Some("W0637") && d.message.contains("dragging")
-    }));
+    assert!(!compiled
+        .diagnostics
+        .iter()
+        .any(|d| { d.code.as_deref() == Some("W0637") && d.message.contains("dragging") }));
     let graph = datum_core::assembly::build_graph(design);
     assert!(datum_core::drag::Drag::new(design, &graph, &[]).is_some());
 }
