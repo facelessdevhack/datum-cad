@@ -593,7 +593,7 @@ impl Loose {
 pub(crate) fn crossed(design: &Design, graph: &AssemblyGraph) -> Vec<[usize; 2]> {
     let crossed = |w: &Way| {
         let drive = design.gear_drives.get(w.drive)?;
-        drive.crosses(&w.frames).then_some(w.members)
+        (drive.bevel_pair().is_some() || drive.crosses(&w.frames)).then_some(w.members)
     };
     ways(design, graph).iter().filter_map(crossed).collect()
 }
@@ -854,7 +854,7 @@ fn mesh(
     let senses = senses.ok_or_else(|| {
         let nowhere = "both gears turn about one axis, so their teeth meet nowhere: put them beside each other";
         // (Crossed shafts that are none, or that meet.)
-        let why = drive.misfit(&frames).filter(|_| drive.crosses(&frames));
+        let why = drive.misfit(&frames).filter(|_| drive.bevel_pair().is_some() || drive.crosses(&frames));
         wrong(why.map_or(nowhere.into(), |(_, why)| why))
     })?;
     let passed = way.iter().flat_map(|(e, _)| [e.parent, e.child]).collect();
@@ -1549,6 +1549,9 @@ fn phase_diagnostics(phases: Vec<(Meshing, Option<Diagnostic>)>) -> Vec<Diagnost
     for (i, (first, wrong)) in phases.iter().enumerate() {
         for (j, (second, also)) in phases.iter().enumerate().skip(i + 1) {
             if (wrong.is_none() && also.is_none()) || told[i] || told[j] {
+                continue;
+            }
+            if first.drive.bevel_pair().is_some() || second.drive.bevel_pair().is_some() {
                 continue;
             }
             if let Some(why) = planets::between(first, second) {

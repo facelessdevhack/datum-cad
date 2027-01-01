@@ -68,6 +68,18 @@ fn a_whole_rack_and_pinion_hold_each_other() {
     assert!((ratio - 3.7315 / 2.9521).abs() < 0.03, "{ratio}");
 }
 
+/// Every rack and pinion of `all` is refused.
+fn all_are_missed(all: &[(&str, &str, &str)]) {
+    let mut wrong = Vec::new();
+    for &(name, rack, pinion) in all {
+        let said = jaw(rack, pinion);
+        if said.status != Status::Fail {
+            wrong.push(format!("{name}: {:?} {}", said.status, said.detail));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 // Value: protects=#703: a pinion or a rack whose teeth are gone where they are needed is refused; fails_when=the drawn teeth
 // are believed; why_new=the false pass of #703; seam=check_motion
 #[test]
@@ -90,6 +102,13 @@ fn teeth_that_are_gone_on_the_way_are_missed() {
             "cut(rack, teeth(station(9), 1.5mm, 3mm, 9mm))",
             "gear",
         ),
+    ];
+    all_are_missed(&all);
+}
+
+#[test]
+fn low_tips_and_narrow_teeth_are_missed() {
+    all_are_missed(&[
         // `lag.py` (outlines, by trying): the edge of a tip pushes on with 0.044 mm of lag, more than 0.02 modules.
         ("low tips", "rack", "intersect(gear, round(at, 9.6mm))"),
         // The pinion from z = 6.5 to 8, the rack up to 7.3: 0.8 mm in common, a module is needed.
@@ -98,15 +117,7 @@ fn teeth_that_are_gone_on_the_way_are_missed() {
             "cut(rack, teeth(0mm, 100mm, 7.3mm, 9mm))",
             "cut(gear, move(box(14mm, 14mm, 3.5mm), at - 7mm, -4.15mm, 3mm))",
         ),
-    ];
-    let mut wrong = Vec::new();
-    for (name, rack, pinion) in all {
-        let said = jaw(rack, pinion);
-        if said.status != Status::Fail {
-            wrong.push(format!("{name}: {:?} {}", said.status, said.detail));
-        }
-    }
-    assert!(wrong.is_empty(), "{wrong:#?}");
+    ]);
 }
 
 // Value: protects=teeth that are gone where nothing touches them are not asked for; fails_when=every tooth of the rack is

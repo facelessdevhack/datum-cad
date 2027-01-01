@@ -19,6 +19,7 @@ fn pair(module: f64, angle: f64, teeth: [u32; 2]) -> GearDrive {
             ring: false,
         },
         worm: None,
+        bevel: None,
     };
     GearDrive {
         gears: [gear(0), gear(1)],

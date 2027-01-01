@@ -597,8 +597,8 @@ fn main() {
 `center_distance(a, b)` where neither part carries a derivable pitch diameter.
 Message: `center_distance(...): the parts have no derivable pitch diameter`. (Inside an
 `obligation(...)` this is deferred to post-build, so `check` may still pass.) Also for two `ring_gear`s, for a gear
-that is not smaller than the ring it is to stand in, for a `worm` with anything but an outer gear, and for a part that holds a
-`ring_gear` or a `worm` and other gears.
+that is not smaller than the ring it is to stand in, for a `worm` with anything but an outer gear, for a `bevel_gear`,
+and for a part that holds one of these three and other gears.
 **Fix:** call `center_distance` only on parts that are gears (carry a `GearMesh`), or whose pitch is
 derivable; of a part with several gears pass the gear itself.
 
@@ -4124,7 +4124,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm`, whose shaft crosses that of its wheel; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm` or a `bevel_gear`, whose shaft is not parallel to its mate’s; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / a `bevel_gear` with less than 3 teeth, a cone angle not in 1° to 85°, tips more than 87° from its axis, a `width` of more than 0.9 of its cone distance, spaces that close before the roots or too much `backlash` / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B`; or a `GearMesh` says another module, pressure angle or tooth count than the gear that is drawn in its part | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4218,7 +4218,7 @@ disambiguation.
   does not stand inside a ring gear of 60`: a `ring_gear` meshes with an outer gear of fewer teeth. `the teeth of the first gear
   stand at …`: two helical gears that are drawn in the parts lean the wrong way for each other; the message has the helix angle
   that the second one needs.
-  `connect` puts two gears on parallel shafts: place a `worm` and its wheel with `move` and `rotate`.
+  `connect` puts two gears on parallel shafts: place a `worm` and its wheel, or two `bevel_gear`s, with `move` and `rotate`.
 - **`E0405`/`E0406` (check): gear meshes disagree on module / pressure angle.** **Fix:** mating
   gears must share the same `module` and pressure angle. `this GearMesh says …, but the gear drawn in its part has …`
   (`E0405`): `connect` places by the numbers in the interface, so write those of the gear. A part without a drawn gear
@@ -4238,6 +4238,8 @@ disambiguation.
   A `worm` has 1 to 12 `starts` and a `lead_angle` of 0.5° to 45°. `nothing is left of this worm inside its threads`: its
   pitch radius is `starts · module / (2 · tan(lead_angle))` and must be more than 1.25 modules: a smaller lead angle or
   more starts.
+  A `bevel_gear`'s teeth get smaller toward the tip of its cone, `module · teeth / (2 · sin(cone_angle))` from the large end: its
+  `width` is at most 0.9 of that.
 - **`E0421` (check / geom): helix angle too steep.** A helical gear's helix angle, or a worm's lead angle, exceeds 45°.
   **Fix:** keep it ≤ 45°.
 - **`E0422` (check / geom): degenerate box, cylinder or bore.** A `box(x, y, z)` with a zero or negative
@@ -5068,6 +5070,21 @@ On shafts that cross (`worm` with `helical_gear`, two `helical_gear`s, one of th
   touch at any time, 0.1 modules inside the ends of both faces. **Fix:** a longer worm or a wider wheel, or move it along its axis.
 - `both gears are worms`, `a ring gear, and the … one a worm`: a worm turns a `helical_gear` beside it.
 
+For a straight bevel drive, as in [the differential](../examples/bevel_differential.datum), use
+two `bevel_gear`s with the same module and pressure angle. Place both cone tips at the intersection
+of the shafts. A mirrored gear or a different kind of mate cannot be used.
+
+- If the **shaft angle** differs from the sum of the cone angles, rotate a shaft. If the **cone distances**
+  differ, use the two cone angles in the message. At 90° for 20 teeth on 40 they are 26.565° and 63.435°.
+- If the faces share too little length along the cone, restore at least one module of common width,
+  or the full narrower face if smaller. A virtual spur contact ratio below one needs more teeth.
+- If the **play** is no greater than the combined error of the **flats**, increase the backlash at
+  the large end. A tip running past the other gear's base cone can leave root clearance
+  INDETERMINATE. Give the gears more teeth or trim the tips while keeping the finished contact ratio at least one.
+- If the **outward end float** lets the gears separate too far for contact to be shown, the result is
+  INDETERMINATE. Bring the stops within the two travels shown together. The inward travel that uses up
+  the play is given for each shaft with its mate held in place.
+
 `datum assembly` rolls the outlines of the finished gears on each other, also with the axes 0.004 mm nearer and farther. Two
 things are refused, each with numbers of which any one is enough:
 
@@ -5158,6 +5175,9 @@ the move of the rack's first tooth) that fixes it. **Fix:** turn the pinion by t
 
 Of a `gear_drive` the same is asked: a tooth of the one gear stands in the middle of a gap of the other, give
 or take half the play. The message has the turn of the second gear about its own axis that brings it there.
+For bevel gears apply this turn about the second gear's local +Z before tilting its shaft. With the
+first tooth on +X and the second shaft tilted about Y, an even tooth count on the second gear needs
+a half pitch, an odd count needs no turn.
 
 A part that meshes twice, with gears on one axis (a planet between a sun and a ring gear, a herringbone gear with a
 `gear_drive` for each half), is told once, with the turn that is right for both. If there is none (`no turn of it fits

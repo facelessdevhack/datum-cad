@@ -13,7 +13,7 @@ use super::slide_off::{
 };
 use super::turns;
 use crate::assembly::{AssemblyGraph, ClaimKind, RetentionClaim, Transform};
-use crate::collide::{cross, dot};
+use crate::collide::dot;
 use crate::gear_drive::flanks::Flanks;
 use crate::gear_drive::meshing::flanks_of;
 use crate::gear_drive::racks::{as_drawn, finished, Finished};
@@ -90,6 +90,14 @@ impl Rooms {
             // the others move the gear on its side of this one.)
             let own: f64 = slides[of_gear].iter().sum::<f64>() - slides[n];
             let all: f64 = slides.iter().sum();
+            if let Some(cone) = drive.gears[k].bevel {
+                // (Its teeth lie between the tip of the cone, its origin, and the large end.)
+                let frame = placements.get(way.members[k]).copied().flatten()?;
+                let with_it = (moves == second) == (k == 1);
+                let at = [-own, cone.cone_distance() + own];
+                aside += room.aside_at(&frame.compose(&way.on[k]), at, with_it)?;
+                continue;
+            }
             let mate = match drive.crosses(&way.frames) {
                 true => drive.mate_within(&way.frames, k)?,
                 false => {
@@ -122,30 +130,27 @@ impl Rooms {
     /// [`Self::between`] of two gears on crossed shafts: from where to where each slides along its own `+Z`, and how far apart
     /// besides that the ways along their pins bring the shafts.
     pub(crate) fn across(&self, way: &Way) -> Option<(f64, [[f64; 2]; 2])> {
-        let axes = [0, 1].map(|k| way.frames[k].z_axis());
-        let square = cross(axes[0], axes[1]);
-        let sine = dot(square, square);
+        let axes = crate::gear_drive::ShaftAxes::of(&way.frames);
+        if axes.sine() <= 1e-6 {
+            return None;
+        }
         let (mut aside, mut slid) = (0.0, [[0.0; 2]; 2]);
         for (j, far) in &way.pivots {
             let (moves, room) = self.0.get(j)?;
             let sign = if moves == far { 1.0 } else { -1.0 };
             // The way of the second gear's side as one along either axis, and what is left between the shafts. (Moved along
             // the first axis it is as if the first gear slid back.)
-            let along = [
-                -sign * dot(cross(room.d, axes[1]), square) / sine,
-                sign * dot(cross(axes[0], room.d), square) / sine,
-            ];
-            for (slid, up) in slid.iter_mut().zip(along) {
+            let (along, separation) = axes.resolve(room.d);
+            for (slid, up) in slid.iter_mut().zip(along.map(|d| d * sign)) {
                 let ends = room.along.map(|s| s * up);
                 *slid = [
                     slid[0] + ends[0].min(ends[1]),
                     slid[1] + ends[0].max(ends[1]),
                 ];
             }
-            let apart = dot(room.d, square).abs() / sine.sqrt();
-            aside += apart * room.along[0].abs().max(room.along[1].abs());
+            aside += separation.abs() * room.along[0].abs().max(room.along[1].abs());
         }
-        (sine > 1e-12).then_some((aside, slid))
+        Some((aside, slid))
     }
 }
 
@@ -186,6 +191,15 @@ pub(super) fn trains(
         return on_racks(scene, backend, shared, claims);
     }
     let all = ways(design, graph);
+    for way in &all {
+        if design
+            .gear_drives
+            .get(way.drive)
+            .is_some_and(|d| d.bevel_pair().is_some())
+        {
+            shared.bevel_pivots.extend(way.pivots.iter().map(|p| p.0));
+        }
+    }
     let joint = |c: &RetentionClaim| design.connectors.get(c.connector)?.kind.mech_joint();
     let pivots = |j: usize| all.iter().any(|way| way.pivots.iter().any(|p| p.0 == j));
     let pins: Vec<(usize, &(usize, RetentionClaim))> = (claims.iter())
@@ -266,6 +280,22 @@ pub(super) fn trains(
 fn off_in(scene: &Scene, way: &Way, rooms: &Rooms, flanks: &[Flanks; 2]) -> Option<f64> {
     let drive = scene.design.gear_drives.get(way.drive)?;
     let aside = rooms.aside(drive, way, &scene.solved.placements)?;
+    off_beside(drive, way, rooms, flanks, aside)
+}
+
+/// [`off_in`] with the teeth up to `aside` mm to the side in the play of the pins.
+fn off_beside(
+    drive: &GearDrive,
+    way: &Way,
+    rooms: &Rooms,
+    flanks: &[Flanks; 2],
+    aside: f64,
+) -> Option<f64> {
+    if let Some(pair) = drive.bevel_pair() {
+        let (apart, slid) = rooms.across(way)?;
+        let slides = (aside + apart, slid);
+        return pair.off_held(&way.frames, [&flanks[0], &flanks[1]], way.turn, slides);
+    }
     if drive.crosses(&way.frames) {
         let (apart, slid) = rooms.across(way)?;
         let slides = (aside + apart, slid);
@@ -537,6 +567,37 @@ fn a_commanded_stroke_is_not_end_float() {
     assert_eq!(room([0.0; 2]), [0.0; 2]);
     assert_eq!(room([-0.1, 0.1]), [-0.2, 0.2]);
     assert_eq!(way.with_float(room([-0.1, 0.1])), [-0.2, 3.2]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Value: protects=an unused tooth cannot release a follower; fails_when=retention asks for a full turn;
+    // why_new=bevel sectors; seam=the train and the rooms left by the stops
+    #[test]
+    fn bevel_retention_uses_the_range() {
+        let source = include_str!("../../../../examples/bevel_differential.datum");
+        let d = crate::pipeline::compile(source)
+            .design
+            .expect("differential");
+        let graph = crate::assembly::build_graph(&d);
+        let way = ways(&d, &graph).remove(0);
+        let mut rooms = Rooms::default();
+        for &(j, m) in &way.pivots {
+            rooms
+                .0
+                .insert(j, (m, OnItsPin::slides([0.0, 0.0, 1.0], [0.0; 2], vec![])));
+        }
+        let mut flanks = d.gear_drives[way.drive].gears.each_ref().map(Flanks::drawn);
+        // East is at +X. The half shaft only moves by 20° either way against it.
+        flanks[0].kinds.push(Vec::new());
+        flanks[0].of[9] = [1, 1];
+        let drive = &d.gear_drives[way.drive];
+        assert!(off_beside(drive, &way, &rooms, &flanks, 0.0).is_some());
+        flanks[0].of[0] = [1, 1];
+        assert_eq!(off_beside(drive, &way, &rooms, &flanks, 0.0), None);
+    }
 }
 
 #[test]

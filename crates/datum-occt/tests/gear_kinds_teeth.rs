@@ -299,8 +299,11 @@ fn a_helical_planet_holds_in_a_helical_ring_of_its_hand() {
 
 #[test]
 fn a_ring_gear_with_too_few_teeth_more_than_its_planet_is_refused_with_the_number() {
-    let planet = "spur_gear(1mm, 53, 20deg, 4mm, 0.05mm)";
-    Pair::new(RING, planet, 3.5).fails(&["9 teeth more", "51 teeth on the second gear"]);
+    let ring = "ring_gear(1mm, 40, 20deg, 4mm, 50mm)";
+    let planet = "spur_gear(1mm, 33, 20deg, 4mm, 0.05mm)";
+    let mut pair = Pair::new(ring, planet, 3.5);
+    pair.range = [-1.0, 1.0];
+    pair.fails(&["9 teeth more", "31 teeth on the second gear"]);
 }
 
 /// 32 teeth thinned by 0.1 mm in a ring of 40, 4 mm apart, the tips turned down to 16.9 mm but for one tooth at `kept` (deg).
