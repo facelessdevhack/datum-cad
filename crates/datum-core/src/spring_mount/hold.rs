@@ -84,6 +84,8 @@ pub(crate) fn mark_holds(
 
 impl Scene<'_> {
     /// Reaction at the stationary seat before the closer has made its fastening.
+    /// Asked of a stated order only: the bearing it looks for is sufficient, far from
+    /// necessary (one support under most of the seat), and the search would lose orders.
     pub(super) fn reaction(
         &self,
         backend: &mut impl GeometryBackend,
@@ -96,7 +98,7 @@ impl Scene<'_> {
             Self::present(before, m)
                 && (m == 0 || self.of_the_place(m) || self.secured(before, m, 0))
         };
-        if anchored(seat) {
+        if !crate::insertion::has_stated_order(self.design, self.graph) || anchored(seat) {
             return Ok(());
         }
         let mut supported = || -> Option<()> {
