@@ -850,7 +850,18 @@ impl<'a> Writer<'a> {
                 .min()
                 .map(|&(_, reference)| reference)
                 .filter(|_| !held);
+            let supported = order.spring_steps.iter().any(|s| {
+                s.seat == m
+                    && matches!(
+                        s.action,
+                        MountAction::CompressPrintedCoil
+                            | MountAction::CompressDisc
+                            | MountAction::CompressWave
+                            | MountAction::CompressCoil
+                    )
+            });
             parts.push(match first_later {
+                Some(_) if supported => format!("Put `{}` in place{moving}. Keep its first seat on its support during compression.", name(m)),
                 Some(p) => format!(
                     "Put `{}` in place{moving}, and hold it there: nothing holds it until step \u{0}{p}\u{0}.",
                     name(m)
@@ -948,7 +959,20 @@ impl<'a> Writer<'a> {
         // before what goes in after it.
         let last = self.order.maneuvers.len();
         let end = self.order.order.len().saturating_sub(1);
-        let chained = !self.links.is_empty();
+        let chain_at = if crate::insertion::has_stated_order(self.design, self.graph) {
+            self.lines
+                .iter()
+                .find(|line| matches!(line.kind, LineKind::Chain))
+                .map(|line| line.at)
+        } else {
+            (!self.links.is_empty()).then_some(end)
+        };
+        let on_links: Vec<_> = self
+            .fastening
+            .iter()
+            .filter(|f| f.holds.iter().any(|&m| self.link(m).is_some()))
+            .map(|f| f.number)
+            .collect();
         let fastened = self.fastening.iter();
         let later = fastened.filter(|f| f.holds.iter().any(|&m| self.loaded_later(m)));
         let later: Vec<usize> = later.map(|f| f.number).collect();
@@ -959,11 +983,13 @@ impl<'a> Writer<'a> {
                     bench: true,
                     number,
                     ..
-                } => (0, 2 * usize::from(later.contains(&number))),
+                } if chain_at != Some(line.at) || on_links.contains(&number) => {
+                    (0, 2 * usize::from(later.contains(&number)))
+                }
                 LineKind::Snapped => (0, 1),
                 LineKind::IntoPlace { displaced: None } => (4, 0),
                 LineKind::Hardware { .. } | LineKind::IntoPlace { .. }
-                    if chained && line.at == end =>
+                    if chain_at == Some(line.at) =>
                 {
                     (3, 0)
                 }
@@ -1048,5 +1074,44 @@ impl<'a> Writer<'a> {
             ..step
         });
         steps.collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bench_bolt_after_the_chain_stays_after_closing() {
+        let d = Design::default();
+        let g = crate::assembly::build_graph(&d);
+        let solved = crate::assembly::solve(&d, &g);
+        let order = InsertionOrder {
+            order: vec![0, 1],
+            ..Default::default()
+        };
+        let mut writer = Writer::new(&d, &g, &solved, &order);
+        writer.links = vec![vec![1]];
+        // An external fitting at the position of the final link was inserted after closure.
+        for (kind, text) in [
+            (
+                LineKind::Hardware {
+                    number: 4,
+                    displaced: 0,
+                    bench: true,
+                },
+                "post bolt",
+            ),
+            (LineKind::Chain, "lower"),
+            (LineKind::Closing, "close"),
+        ] {
+            writer.lines.push(Line {
+                at: 1,
+                kind,
+                step: Step::said(text.into()),
+            });
+        }
+        let lines: Vec<_> = writer.numbered().into_iter().map(|s| s.text).collect();
+        assert_eq!(lines, ["lower", "close", "post bolt"]);
     }
 }

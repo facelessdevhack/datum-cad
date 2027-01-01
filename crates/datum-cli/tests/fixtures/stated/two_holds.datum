@@ -1,0 +1,28 @@
+struct Seat { d: Length }
+fn main() {
+    process fdm;
+    let floor = move(box(100mm, 30mm, 7mm), -20mm, -15mm, -7mm);
+    let post = move(box(8mm, 30mm, 1.5mm), 69mm, -15mm, 0mm);
+    let tap = move(cylinder(2.6mm, 9mm, datum_z()), 73mm, 0mm, -7mm);
+    let base = cut(fuse(floor,post),union(tap,move(tap,0mm,9mm,0mm)));
+    let lid_a = move(box(42mm, 30mm, 3mm), -15mm, -15mm, 1.5mm);
+    let keeper = fuse(move(box(4mm, 30mm, 5mm), -20mm, -15mm, 0mm),
+                      move(box(12mm, 30mm, 3mm), -20mm, -15mm, 4.5mm));
+    let hole = move(cylinder(3.6mm, 6mm, datum_z()), 73mm, 0mm, 0mm);
+    let lid_b = cut(move(box(42mm, 30mm, 3mm), 35mm, -15mm, 1.5mm),union(hole,move(hole,0mm,9mm,0mm)));
+    let origin = cylinder(1mm, 1mm, datum_z());
+    let top = move(origin, 0mm, 0mm, 1.5mm);
+    let foot = move(origin, -18mm, 0mm, 0mm);
+    let cap = move(origin, -11mm, 0mm, 4.5mm);
+    glue(provide(base.k, Seat { d: 1mm }, foot), provide(keeper.b, Seat { d: 1mm }, foot));
+    glue(provide(keeper.a, Seat { d: 1mm }, cap), provide(lid_a.k, Seat { d: 1mm }, cap));
+    let seat = move(origin, 73mm, 0mm, 1.5mm);
+    bolt(provide(base.h, Seat {d:3mm}, seat), provide(lid_b.h, Seat {d:3mm}, seat), cap_screw(M3,8));
+    let seat2=move(seat,0mm,9mm,0mm);
+    bolt(provide(base.h2, Seat {d:3mm}, seat2), provide(lid_b.h2, Seat {d:3mm}, seat2), cap_screw(M3,8));
+    let stock = spring_strip(206000MPa, 0.30, 1600MPa);
+    let washer = disc_spring(25mm, 12.5mm, 1.25mm, 0.5mm, stock);
+    let a = spring(provide(base.a, Seat {d:25mm}, origin),provide(lid_a.a, Seat {d:12.5mm}, top),washer);
+    let b = spring(provide(base.b, Seat {d:25mm}, move(origin,50mm,0mm,0mm)),provide(lid_b.b, Seat {d:12.5mm}, move(top,50mm,0mm,0mm)),washer);
+    emit assembly(base,steps:[a,lid_a,b,lid_b,keeper]);
+}

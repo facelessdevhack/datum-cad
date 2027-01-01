@@ -348,6 +348,12 @@ fn check_evaluated_design_inner(
         let mut owners = std::collections::BTreeSet::new();
         for &root in &roots {
             let graph = crate::assembly::build_graph_for(design, root);
+            if let Some(shape) = design.shapes.get(root.0) {
+                if let Err((why, at)) = crate::insertion::validate_steps(design, &graph, shape.span)
+                {
+                    diagnostics.push(Diagnostic::error(why, at).with_code("E0616"));
+                }
+            }
             for &id in &graph.groups {
                 let order = design.stated_orders.iter().find(|o| o.root == id);
                 if order.is_none() {

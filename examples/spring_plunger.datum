@@ -27,7 +27,7 @@ fn plunger(press: Force) -> Part {
     let b = provide(moving.bias, Seat { d: 18mm }, clearance_hole);
     let guide = provide(base.guide, Seat { d: 13mm }, pin);
     let coil = compression_spring(2mm, 16mm, 38mm, 6, spring_wire_dh);
-    spring(a, b, coil, spring_rod(guide, 0.7mm));
+    let bias = spring(a, b, coil, spring_rod(guide, 0.7mm));
     load(c, (0N, 0N, -press));
     obligation(stop_reaction(stop) >= 3N, fdm);
     return assembly(base, moving, cap);

@@ -267,6 +267,7 @@ pub use proof::Proof;
 pub use rigid_path::{PathJoint, RigidPath, RigidWaypoint, MAX_PATH_JOINTS};
 pub(crate) use shares::Shares;
 pub use stated::applies as has_stated_order;
+pub(crate) use stated::validate_steps;
 
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::{
@@ -1387,6 +1388,11 @@ fn solve_order_located_on(
     };
     let hinges = crate::part_plan::hinge_prints(design, graph);
     if !hinges.is_empty() {
+        if stated::applies(design, graph) {
+            return indeterminate(
+                "the mounting of a living-hinge print cannot be split into steps".into(),
+            );
+        }
         return crate::spring::flexure::mount::order(design, graph, solved, &hinges, backend);
     }
     let spring_poses = crate::spring_pose::resolve_poses(design, graph, solved);
@@ -1915,10 +1921,16 @@ fn solve_order_located_on(
                 ..Default::default()
             };
         }
-        if with_springs || !links.is_empty() {
-            return indeterminate("steps with springs or chains are not supported yet".into());
+        if with_springs {
+            return solve_spring_order(
+                &mut geom,
+                solved,
+                (spring_poses, hardware),
+                (wanted, judged, search),
+                backend,
+            );
         }
-        return stated::check(&geom, solved, search, backend);
+        return stated::check(&geom, solved, search, None, &collars, backend);
     }
     let springs = spring_poses.elements.iter().map(|s| s.members);
     let springs = springs.chain(spring_poses.general.iter().map(|s| s.members));
@@ -1927,7 +1939,7 @@ fn solve_order_located_on(
     judged.out.replace(geom.out.clone());
     if with_springs {
         let scene = (spring_poses, hardware);
-        return solve_spring_order(&mut geom, solved, scene, (wanted, judged), backend);
+        return solve_spring_order(&mut geom, solved, scene, (wanted, judged, search), backend);
     }
     crate::ride_assembly::note(
         &format!("insertion order: setup ({n} members, joint motions, collar slides)"),
@@ -1952,9 +1964,7 @@ fn solve_order_located_on(
         (chosen[x], chosen_pre[x]) = (Some(axis), pre);
     }
     let mut maneuvers: Vec<Maneuver> = Vec::new();
-    let mut rigid_paths = BTreeMap::new();
     let mut threadings: BTreeMap<usize, threading::Threading> = BTreeMap::new();
-    let mut subassemblies = Vec::new();
     let mut faces_followed = false;
     // Whether something that is in the way of nothing may leave a machine in its place.
     let mut all_may_leave = false;
@@ -1972,7 +1982,6 @@ fn solve_order_located_on(
     // links in their straight line, too, else before its own link is snapped on ([`links::Loads`]).
     let mut chain_stuck: Vec<(Status, StuckHardware)> = Vec::new();
     let mut shut_in: Vec<(Status, String)> = Vec::new();
-    let mut unloaded: Vec<Stuck> = Vec::new();
     // (The proof of a chain knows nothing of the place the machine stands in, so it is in by then.)
     while stands_there && !chain.is_empty() {
         let out = (&mut chosen[..], &mut chosen_pre[..]);
@@ -1984,99 +1993,28 @@ fn solve_order_located_on(
                 place::kept_in_by_the_chain(&geom, &mut judge, backend, &mut state);
         }
     }
-    // A bolt into a reference goes in when the chain is where it stays.
-    let on_chain: Vec<usize> = (chain.iter().rev().copied())
-        .filter(|&m| state.present[m])
-        .collect();
-    for h in geom.holding(&on_chain, &state.present) {
-        if !geom.item(h).is_some_and(hardware::Item::waits) {
-            continue;
-        }
-        match judge.first_clear(&geom, backend, h, &state.present) {
-            Some(way) => state.take_hardware(&geom, h, way, 0),
-            None => {
-                let all = state.present.clone();
-                chain_stuck.extend(cannot_leave(&geom, &mut judge, backend, h, &all));
-                state.present[h] = false;
-            }
-        }
-    }
-    let rides = crate::ride::setups(design, graph);
-    let mut loads: BTreeMap<usize, links::Loads> = BTreeMap::new();
-    let mut hanging = false;
-    for s in rides.iter().rev().flatten() {
-        let mut laden: Vec<links::Laden> = Vec::new();
-        for link in links.iter().rev() {
-            let on_it = geom.steps(&state.present).into_iter();
-            let on_it: Vec<usize> = on_it.filter(|m| link.contains(m)).collect();
-            let own = |l: &&usize| on_it.contains(l) && s.links.contains(l);
-            let Some(&base) = link.first().filter(own) else {
-                continue;
-            };
-            let unit = geom.with_hardware(&on_it, &state.present);
-            let put_in = |&x: &usize| geom.item(x).is_some() && !geom.aboard.goes_along(x);
-            let hardware: Vec<usize> = unit.iter().copied().filter(put_in).collect();
-            for &h in &hardware {
-                chain_stuck.extend(hits_the_chain(&geom, backend, h, &unit, &chain));
-            }
-            // (One that cannot be put together says enough; one that is not decided does not.)
-            let mut found = links::OnTheLink::default();
-            if !shut_in.iter().any(|(st, _)| *st == Status::Fail) {
-                let of_link = (base, &unit[..], &collars[..]);
-                let judge = (&mut judge, search);
-                found = links::take_apart(&mut geom, solved, judge, backend, of_link);
-            }
-            chain_stuck.append(&mut found.stuck);
-            shut_in.append(&mut found.shut_in);
-            unloaded.append(&mut found.no_way);
-            // What only hangs on its link is told with the link: where nothing is bolted there, nor led
-            // on round a corner, no step has to come before another.
-            let alone = hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty();
-            laden.push(links::Laden {
-                base,
-                members: on_it,
-                unit,
-                found,
-                hangs: alone && !each,
-            });
-        }
-        // (Nothing is told of a chain that something does not go onto.)
-        let mut of_ride = links::Loads::default();
-        if chain_stuck.is_empty() && shut_in.is_empty() {
-            let ride = (s, &collars[..]);
-            of_ride = links::Loads::of(&geom, solved, ride, search, backend, &mut laden);
-            hanging |= laden.iter().any(|l| l.hangs && !l.found.off.is_empty());
-        }
-        let open = of_ride.open.drain(..);
-        shut_in.extend(open.map(|why| (Status::Indeterminate, why)));
-        for own in &mut laden {
-            rigid_paths.extend(own.found.paths.drain(..));
-            subassemblies.append(&mut own.found.groups);
-        }
-        let (first, last): (Vec<_>, Vec<_>) =
-            (laden.iter()).partition(|l| of_ride.first.contains(&l.base));
-        for own in last {
-            let pieces = own.off().to_vec();
-            take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
-        }
-        for own in &laden {
-            if first.iter().any(|l| l.base == own.base) {
-                let pieces = own.off().to_vec();
-                take_off_the_bench(&geom, &mut state, pieces, 0, &mut chosen, &mut chosen_pre);
-            }
-            // (Also what became hardware to put in when a bought part on the link came apart.)
-            for &h in own.unit.iter().filter(|&&x| geom.item(x).is_some()) {
-                state.present[h] = false;
-            }
-            for &m in own.members.iter().rev().filter(|&&m| m != own.base) {
-                if state.present[m] {
-                    state.take(&geom, m, None);
-                }
-            }
-            state.take(&geom, own.base, None);
-        }
-        loads.insert(s.ride, of_ride);
-    }
+    let mut bench = ChainBench {
+        stuck: chain_stuck,
+        shut_in,
+        ..Default::default()
+    };
+    bench.take_chain(
+        (&mut geom, solved),
+        (&mut judge, search, each),
+        backend,
+        &mut state,
+        (&links, &collars),
+        (&mut chosen, &mut chosen_pre),
+    );
+    let ChainBench {
+        stuck: chain_stuck,
+        shut_in,
+        unloaded,
+        hanging,
+        loads,
+        paths: mut rigid_paths,
+        groups: mut subassemblies,
+    } = bench;
     loop {
         // A panel nut whose part is out lies loose in its room: it follows at once, so that in
         // the mounting order it goes in right before that part.
@@ -2138,6 +2076,7 @@ fn solve_order_located_on(
                     &geom,
                     solved,
                     (&placements, &loads),
+                    None,
                     &mut judge,
                     backend,
                 ) {
@@ -2944,6 +2883,126 @@ fn take_off_the_bench(
     }
 }
 
+#[derive(Default)]
+struct ChainBench {
+    stuck: Vec<(Status, StuckHardware)>,
+    shut_in: Vec<(Status, String)>,
+    unloaded: Vec<Stuck>,
+    hanging: bool,
+    loads: BTreeMap<usize, links::Loads>,
+    paths: BTreeMap<usize, RigidPath>,
+    groups: Vec<Subassembly>,
+}
+
+impl ChainBench {
+    fn take_chain(
+        &mut self,
+        (geom, solved): (&mut LocatedGeom<'_>, &SolveResult),
+        (judge, search, each): (&mut Judge, OrderSearch, bool),
+        backend: &mut impl GeometryBackend,
+        state: &mut Dismantling,
+        (links, collars): (&[Vec<usize>], &[links::Park]),
+        (chosen, chosen_pre): WaysOut<'_>,
+    ) {
+        let (design, graph) = (geom.design, geom.graph);
+        let chain = links.concat();
+        // A bolt into a reference goes in when the chain is where it stays.
+        let on_chain: Vec<usize> = (chain.iter().rev().copied())
+            .filter(|&m| state.present[m])
+            .collect();
+        for h in geom.holding(&on_chain, &state.present) {
+            if !geom.item(h).is_some_and(hardware::Item::waits) {
+                continue;
+            }
+            match judge.first_clear(geom, backend, h, &state.present) {
+                Some(way) => state.take_hardware(geom, h, way, 0),
+                None => {
+                    let all = state.present.clone();
+                    self.stuck
+                        .extend(cannot_leave(geom, judge, backend, h, &all));
+                    state.present[h] = false;
+                }
+            }
+        }
+        let rides = crate::ride::setups(design, graph);
+        for s in rides.iter().rev().flatten() {
+            let mut laden: Vec<links::Laden> = Vec::new();
+            for link in links.iter().rev() {
+                let on_it = geom.steps(&state.present).into_iter();
+                let on_it: Vec<usize> = on_it.filter(|m| link.contains(m)).collect();
+                let own = |l: &&usize| on_it.contains(l) && s.links.contains(l);
+                let Some(&base) = link.first().filter(own) else {
+                    continue;
+                };
+                let unit = geom.with_hardware(&on_it, &state.present);
+                let put_in = |&x: &usize| geom.item(x).is_some() && !geom.aboard.goes_along(x);
+                let hardware: Vec<usize> = unit.iter().copied().filter(put_in).collect();
+                for &h in &hardware {
+                    self.stuck
+                        .extend(hits_the_chain(geom, backend, h, &unit, &chain));
+                }
+                // (One that cannot be put together says enough; one that is not decided does not.)
+                let mut found = links::OnTheLink::default();
+                if !self.shut_in.iter().any(|(st, _)| *st == Status::Fail) {
+                    let of_link = (base, &unit[..], collars);
+                    let judge = (&mut *judge, search);
+                    found = links::take_apart(geom, solved, judge, backend, of_link);
+                }
+                self.stuck.append(&mut found.stuck);
+                self.shut_in.append(&mut found.shut_in);
+                self.unloaded.append(&mut found.no_way);
+                // What only hangs on its link is told with the link: where nothing is bolted there, nor led
+                // on round a corner, no step has to come before another.
+                let alone = hardware.is_empty() && found.paths.is_empty() && found.steps.is_empty();
+                laden.push(links::Laden {
+                    base,
+                    members: on_it,
+                    unit,
+                    found,
+                    hangs: alone && !each,
+                });
+            }
+            // (Nothing is told of a chain that something does not go onto.)
+            let mut of_ride = links::Loads::default();
+            if self.stuck.is_empty() && self.shut_in.is_empty() {
+                let ride = (s, collars);
+                of_ride = links::Loads::of(geom, solved, ride, search, backend, &mut laden);
+                self.hanging |= laden.iter().any(|l| l.hangs && !l.found.off.is_empty());
+            }
+            let open = of_ride.open.drain(..);
+            self.shut_in
+                .extend(open.map(|why| (Status::Indeterminate, why)));
+            for own in &mut laden {
+                self.paths.extend(own.found.paths.drain(..));
+                self.groups.append(&mut own.found.groups);
+            }
+            let (first, last): (Vec<_>, Vec<_>) =
+                (laden.iter()).partition(|l| of_ride.first.contains(&l.base));
+            for own in last {
+                let pieces = own.off().to_vec();
+                take_off_the_bench(geom, state, pieces, 0, chosen, chosen_pre);
+            }
+            for own in &laden {
+                if first.iter().any(|l| l.base == own.base) {
+                    let pieces = own.off().to_vec();
+                    take_off_the_bench(geom, state, pieces, 0, chosen, chosen_pre);
+                }
+                // (Also what became hardware to put in when a bought part on the link came apart.)
+                for &h in own.unit.iter().filter(|&&x| geom.item(x).is_some()) {
+                    state.present[h] = false;
+                }
+                for &m in own.members.iter().rev().filter(|&&m| m != own.base) {
+                    if state.present[m] {
+                        state.take(geom, m, None);
+                    }
+                }
+                state.take(geom, own.base, None);
+            }
+            self.loads.insert(s.ride, of_ride);
+        }
+    }
+}
+
 /// The chains' assemblies, and the hardware `(item, way)` that goes in after them.
 type ChainsAndLast = (
     Vec<crate::ride_assembly::ChainAssembly>,
@@ -2957,12 +3016,19 @@ fn chain_assemblies(
     geom: &LocatedGeom<'_>,
     solved: &SolveResult,
     (placements, loads): (&Placements, &BTreeMap<usize, links::Loads>),
+    stated: Option<(&[bool], &BTreeSet<usize>)>,
     judge: &mut Judge,
     backend: &mut impl GeometryBackend,
 ) -> GeometryResult<ChainsAndLast> {
+    let present = stated.map(|(present, _)| present);
     let check = |judge: Option<&mut Judge>, backend: &mut _| -> GeometryResult<ChainsAndLast> {
         let everything: Vec<bool> = (0..geom.handles.len())
-            .map(|x| x < geom.graph.parts.len() || geom.item(x).is_some())
+            .map(|x| {
+                present.map_or_else(
+                    || x < geom.graph.parts.len() || geom.item(x).is_some(),
+                    |p| p[x],
+                )
+            })
             .collect();
         let chain = crate::ride_assembly::chain_members(geom.design, geom.graph);
         let last: Vec<(usize, usize)> = match judge {
@@ -2970,9 +3036,11 @@ fn chain_assemblies(
             Some(judge) => geom
                 .hardware()
                 .filter(|&h| {
-                    geom.item(h).is_some_and(|i| {
-                        !i.into_the_place && !i.mounted.iter().any(|m| chain.contains(m))
-                    })
+                    everything[h]
+                        && !stated.is_some_and(|(_, bench)| bench.contains(&h))
+                        && geom.item(h).is_some_and(|i| {
+                            !i.into_the_place && !i.mounted.iter().any(|m| chain.contains(m))
+                        })
                 })
                 .filter_map(|h| Some((h, judge.first_clear(geom, backend, h, &everything)?)))
                 .collect(),
@@ -2989,10 +3057,22 @@ fn chain_assemblies(
         for h in late.chain(geom.hardware().filter(waits)) {
             early[h] = false;
         }
+        let mut members = placements.clone();
+        if let Some(present) = present {
+            let there: BTreeSet<_> = geom
+                .graph
+                .parts
+                .iter()
+                .zip(present)
+                .filter(|(_, p)| **p)
+                .map(|(part, _)| part.shape)
+                .collect();
+            members.retain(|(id, _)| there.contains(id));
+        }
         let fitted = hardware::on_members(
             geom.design,
             geom.graph,
-            placements.clone(),
+            members,
             &geom.standing_fittings(&early),
         );
         let mut checked =
@@ -3030,7 +3110,7 @@ fn solve_spring_order(
     geom: &mut LocatedGeom<'_>,
     solved: &SolveResult,
     (poses, hardware): (crate::spring_pose::PoseSet, Vec<hardware::Hardware>),
-    (wanted, judged): (Wanted, &Judged),
+    (wanted, judged, policy): (Wanted, &Judged, OrderSearch),
     backend: &mut impl GeometryBackend,
 ) -> InsertionOrder {
     let n = geom.graph.parts.len();
@@ -3122,6 +3202,7 @@ fn solve_spring_order(
     if let Some(d) = scene.fixed_seats(&fixed) {
         return failure(d);
     }
+    let prescribed = stated::applies(geom.design, geom.graph);
     fixed.resize(bodies, false);
     geom.out.first.iter().for_each(|(x, _)| fixed[*x] = true);
     let attached: Vec<Vec<usize>> = (0..bodies).map(|x| geom.aboard.on(x).to_vec()).collect();
@@ -3181,7 +3262,7 @@ fn solve_spring_order(
             });
         }
     }
-    if crate::mounting::applies(geom.design) {
+    if !prescribed && crate::mounting::applies(geom.design) {
         fastener_exits(geom, &screws, &scene);
     }
     let slots = geom.cands.iter().map(Vec::len).max().unwrap_or(0);
@@ -3234,6 +3315,10 @@ fn solve_spring_order(
         bench_budget: rigid_path::Budget::full(),
         widen: false,
     };
+    if prescribed {
+        search.scene.enable_holds(backend, &geom.everything());
+        return stated::check(geom, solved, policy, Some(Box::new(search)), &[], backend);
+    }
     search.states_left = search.states();
     // The place the machine stands in is there as long as something goes into it, as in the rigid search
     // ([`place`]), and all the time where a spring bears on it, whose seat must stay where the spring is
@@ -3460,7 +3545,6 @@ fn solve_spring_order(
                 hardware,
                 in_place,
             } = mounted;
-            crate::spring_mount::mark_holds(&mut spring_steps, &releases, &order);
             let mut detail = order_detail(&order_excluding_ground(&order));
             for g in &subassemblies {
                 detail.push_str(&format!(
@@ -3475,15 +3559,7 @@ fn solve_spring_order(
                     member_list(&c.carriers)
                 ));
             }
-            let mut holds: Vec<(usize, usize)> = spring_steps
-                .iter()
-                .filter_map(|s| Some((s.closer, s.held_until?)))
-                .collect();
-            holds.sort_unstable();
-            holds.dedup();
-            for (closer, until) in holds {
-                detail.push_str(&format!("; #{closer} is held until #{until} is in"));
-            }
+            finish_holds(&mut spring_steps, &releases, &order, &mut detail);
             if let Some(first) = undecided.first() {
                 return InsertionOrder {
                     outcome: OrderOutcome::Indeterminate,
@@ -3509,6 +3585,74 @@ fn solve_spring_order(
                 ..Default::default()
             }
         }
+    }
+}
+
+fn spring_transition(
+    scene: &crate::spring_mount::Scene<'_>,
+    backend: &mut impl GeometryBackend,
+    (statics, fitted): (&[bool], &[bool]),
+    (m, references): (usize, &[usize]),
+    candidate: Candidate,
+    rigid_clear: bool,
+    span: crate::span::Span,
+) -> Result<Vec<crate::spring_mount::SpringStep>, crate::Diagnostic> {
+    let (axis, travel) = candidate
+        .pre
+        .unwrap_or((candidate.axis, candidate.retraction));
+    let warning = |why: &str| {
+        scene
+            .unresolved(why)
+            .unwrap_or_else(|| crate::Diagnostic::warning(why, span).with_code("W0832"))
+    };
+    let mut along = |x, present: &[bool], clear| {
+        let steps = scene.transition(backend, present, x, axis, travel, clear)?;
+        if !steps.is_empty() {
+            if x != m {
+                return Err(warning(
+                    "an attached reference changes the spring's mounting state",
+                ));
+            }
+            if !references.is_empty() || candidate.pre.is_some() {
+                return Err(warning(
+                    "a spring closure needs a straight approach by the closing member",
+                ));
+            }
+        }
+        if let Some(pre) = candidate.pre {
+            scene.check_departure(
+                backend,
+                present,
+                x,
+                pre,
+                candidate.axis,
+                candidate.retraction,
+            )?;
+        }
+        Ok(steps)
+    };
+    let steps = along(m, statics, rigid_clear)?;
+    for &r in references {
+        along(r, fitted, true)?;
+    }
+    Ok(steps)
+}
+
+fn finish_holds(
+    spring_steps: &mut [crate::spring_mount::SpringStep],
+    releases: &BTreeMap<usize, usize>,
+    order: &[usize],
+    detail: &mut String,
+) {
+    crate::spring_mount::mark_holds(spring_steps, releases, order);
+    let mut holds: Vec<(usize, usize)> = spring_steps
+        .iter()
+        .filter_map(|s| Some((s.closer, s.held_until?)))
+        .collect();
+    holds.sort_unstable();
+    holds.dedup();
+    for (closer, until) in holds {
+        detail.push_str(&format!("; #{closer} is held until #{until} is in"));
     }
 }
 
@@ -4434,9 +4578,6 @@ impl SpringSearch<'_> {
                 if candidate.pre.is_some() != bent {
                     continue;
                 }
-                let (entry_axis, entry_travel) = candidate
-                    .pre
-                    .unwrap_or((candidate.axis, candidate.retraction));
                 if candidate.pre.is_some() && self.scene.is_spring_seat(m) {
                     continue;
                 }
@@ -4537,57 +4678,15 @@ impl SpringSearch<'_> {
                     }
                 }
                 let mark = backend.arena_mark();
-                let result = (|| {
-                    let step = self.scene.transition(
-                        backend,
-                        &statics,
-                        m,
-                        entry_axis,
-                        entry_travel,
-                        rigid == Status::Pass,
-                    )?;
-                    if (!references.is_empty() || candidate.pre.is_some()) && !step.is_empty() {
-                        return Err(self.warning(
-                            "a spring closure needs a straight approach by the closing member",
-                        ));
-                    }
-                    if let Some(pre) = candidate.pre {
-                        self.scene.check_departure(
-                            backend,
-                            &statics,
-                            m,
-                            pre,
-                            candidate.axis,
-                            candidate.retraction,
-                        )?;
-                    }
-                    for &r in &references {
-                        let step = self.scene.transition(
-                            backend,
-                            &fitted,
-                            r,
-                            entry_axis,
-                            entry_travel,
-                            true,
-                        )?;
-                        if !step.is_empty() {
-                            return Err(self.warning(
-                                "an attached reference changes the spring's mounting state",
-                            ));
-                        }
-                        if let Some(pre) = candidate.pre {
-                            self.scene.check_departure(
-                                backend,
-                                &fitted,
-                                r,
-                                pre,
-                                candidate.axis,
-                                candidate.retraction,
-                            )?;
-                        }
-                    }
-                    Ok(step)
-                })();
+                let result = spring_transition(
+                    &self.scene,
+                    backend,
+                    (&statics, &fitted),
+                    (m, &references),
+                    *candidate,
+                    rigid == Status::Pass,
+                    self.span,
+                );
                 if let Err(e) = backend.arena_truncate(mark) {
                     return Err(self.warning(&e.message));
                 }
@@ -6600,6 +6699,9 @@ impl SpringSearch<'_> {
         present: &[bool],
         h: usize,
     ) -> Result<Option<usize>, crate::diag::Diagnostic> {
+        let mut after = present.to_vec();
+        after[h] = false;
+        self.scene.hold_transition(present, &after)?;
         let geom = &*self.geom.clone();
         let springs = self.scene.standing_springs(present);
         let there = &geom.with_own_reference(h, present);
