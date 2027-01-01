@@ -72,7 +72,7 @@ const SHORTCUTS: [Shortcut; 5] = [
     // triangles.)
     Shortcut {
         off: ("DATUM_MESH_COLLISION", "off"),
-        kept_for: &["path_rail_drive.datum"],
+        kept_for: &["issue570.datum", "path_rail_drive.datum"],
     },
 ];
 

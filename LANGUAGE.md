@@ -3987,9 +3987,7 @@ links are checked against the structure, not against each other.
 
 ### 9.5 Mechanism assemblies — printed screws, pivots, slides, rests, poses
 
-#### Stating the mounting order with `steps:` and `way`
-
-Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
+**Stating the mounting order with `steps:` and `way`.** Use `assembly(base, steps: [post, head, way(slider, (0mm, 0mm, -60mm), (0mm, 20mm, 0mm))])`
 to check a particular order. Give one base, then just this named argument. Give each member once.
 The nonempty list accepts solids, parts, nested assemblies and `..parts` to spread a list.
 A list of parts can also come from an expression such as `steps: parts`. Write `way` directly

@@ -100,7 +100,7 @@ the report refer to each element without repeating the call that made the parts.
 
 An order written in the source is checked as given. A blocked step exits 1 and identifies
 the member, the obstruction and the leg. An undecided measurement exits 3.
-See [Stating the mounting order](../LANGUAGE.md#stating-the-mounting-order-with-steps-and-way).
+See [Stating the mounting order](../LANGUAGE.md#95-mechanism-assemblies--printed-screws-pivots-slides-rests-poses).
 
 `--no-order` skips the search where the source omits an order. The other checks still count,
 including bolt length, hole and thread engagement. A covered bolt leaves tool access open.
