@@ -31,8 +31,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 - A mechanism sweep rejects a half-turn that reverses a direction held by a joint, and checks positions in between
   even when a turn ends where it started.
 - A pinion driven by a rack whose travel through a linkage loop is unknown is INDETERMINATE.
-- The bound on how far two bodies move past each other between two samples is taken from the farthest point of both.
-  A few "elsewhere it may be down to" distances and counts of certified pairs differ; no verdict of our examples does.
 
 ## [0.58.0.0] - 2027-01-01
 

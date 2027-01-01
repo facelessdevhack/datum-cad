@@ -146,7 +146,7 @@ use along::{PathSweep, PathTravel};
 pub(crate) use along::{Side, TURN_SLACK};
 pub use free::WRITE_A_RANGE;
 pub(crate) use nearest::pairs_of;
-pub use nearest::{required_gaps, FittedGap, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
+pub use nearest::{gap_rank, required_gaps, FittedGap, Nearest, PairGap, GAP_MM, NEAR_MM, SAME_MM};
 pub(crate) use poses::standing;
 pub use poses::{NoPose, SteppedPose, NO_REST};
 pub use shown::Shown;
@@ -3416,42 +3416,32 @@ fn certify(
         let mids = sampler.pose(&qs);
         let last = depth == SUBDIVISION_DEPTH;
         let mut halve: Vec<(Pt, Pt, Pt)> = Vec::new();
-        // Each with its middle and with how far the one goes past the other. If two material points meet, their paths in
-        // the common frame together cover both endpoint gaps: that alone separates. Clipping and overlap need the
-        // relative travel.
-        let open: Vec<([Pt; 3], Across, Option<f64>)> = (todo.into_iter().zip(mids))
+        // Each with its middle and with how far the one goes past the other.
+        let open: Vec<([Pt; 3], Across)> = (todo.into_iter().zip(mids))
             .map(|((a, b), m)| {
-                let (across, approach) = match (a.rel, m.rel, b.rel) {
+                let across = match (a.rel, m.rel, b.rel) {
                     (Some(ra), Some(rm), Some(rb)) => {
-                        let along = sampler.along(&a, &b);
-                        let across = Across::of(mbox, (&ra, &rm, &rb), along);
-                        (across, along.map(|path| path.approach))
+                        Across::of(mbox, (&ra, &rm, &rb), sampler.along(&a, &b))
                     }
-                    _ => (
-                        Across {
-                            travel: None,
-                            resolved: false,
-                        },
-                        None,
-                    ),
+                    _ => Across {
+                        travel: None,
+                        resolved: false,
+                    },
                 };
-                ([a, m, b], across, approach)
+                ([a, m, b], across)
             })
             .collect();
-        let covered = |[a, _, b]: &[Pt; 3], across: &Across, approach: Option<f64>| match (
-            a.probe, b.probe,
-        ) {
+        let covered = |[a, _, b]: &[Pt; 3], across: &Across| match (a.probe, b.probe) {
             (Probe::Clear { bound: x, .. }, Probe::Clear { bound: y, .. }) => {
-                across.travel.is_some_and(|t| x + y > t) || approach.is_some_and(|t| x + y > t)
+                across.travel.is_some_and(|t| x + y > t)
             }
             _ => false,
         };
         let hits = |pts: &[Pt; 3]| matches!(pts[2].probe, Probe::Collide(_));
-        let left = (open.iter())
-            .filter(|(pts, across, approach)| !hits(pts) && !covered(pts, across, *approach));
-        let left: Vec<[Pt; 3]> = left.map(|(pts, ..)| *pts).collect();
+        let left = (open.iter()).filter(|(pts, across)| !hits(pts) && !covered(pts, across));
+        let left: Vec<[Pt; 3]> = left.map(|(pts, _)| *pts).collect();
         let mut rolled = sampler.rolled(&left).into_iter();
-        for (pts, across, approach) in open {
+        for (pts, across) in open {
             let [a, m, b] = pts;
             if hits(&pts) {
                 if !last && out.added + halve.len() < budget && a.q < m.q && m.q < b.q {
@@ -3461,7 +3451,7 @@ fn certify(
                 }
                 continue;
             }
-            let is_clear = covered(&pts, &across, approach) || rolled.next().unwrap_or(false);
+            let is_clear = covered(&pts, &across) || rolled.next().unwrap_or(false);
             if let Some(proven) = sampler.bounded_interval(&a, &m, &b) {
                 if !proven {
                     if !last && out.added + halve.len() < budget {

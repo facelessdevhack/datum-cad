@@ -3,8 +3,8 @@
 //! something for certain only where it does so in each of them.
 
 use super::{
-    check_pairs, moved_box, relative, union_box, Bodies, FittedGap, Nearest, PairGap, PairMotion,
-    PathSweep, Shown, NEAR_MM,
+    check_pairs, gap_rank, moved_box, relative, union_box, Bodies, FittedGap, Nearest, PairGap,
+    PairMotion, PathSweep, Shown, NEAR_MM,
 };
 use crate::assembly::{AssemblyGraph, SolveResult, Transform};
 use crate::assembly_collision::member_box;
@@ -373,7 +373,7 @@ impl<'a> Hardware<'a> {
                 });
             }
         }
-        out.sort_by(|a, b| a.gap.total_cmp(&b.gap));
+        out.sort_by_key(|g| gap_rank(g.gap));
         out
     }
 

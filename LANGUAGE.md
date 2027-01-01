@@ -4124,16 +4124,16 @@ the mechanism moves, proves it can be mounted and writes the mounting instructio
 writes one global STEP per emitted assembly and one print file per distinct part.
 
 **`couple(leader, follower, law)`** makes one motion follow another. A joint with
-a single motion can stand for that motion. For a joint with several, select one field.
+a single motion stands for it. Of a joint with several, select one field.
 Both coordinates start at zero in the drawn pose. Use a ratio in follower units per
-leader unit, for example `couple(turn, travel, 8mm / 360deg);` for a leadscrew.
-Two lengths or two angles take a scalar such as `-0.8`. A rail driving a pivot
-takes an angle per length. Use a table for straight segments, or a continuous
-function for exact motion, as in `couple(cam, lifter, lift);` with
+leader unit, as in `couple(turn, travel, 8mm / 360deg);` for a leadscrew. Two lengths
+or two angles take a scalar such as `-0.8`. A rail driving a pivot takes an angle per
+length. Use a table for straight segments, or a continuous function for exact motion,
+as in `couple(cam, lifter, lift);` with
 `fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`.
 Set the pose on the leader. The motion is **ASSUMED**. The parts still have to be
-held, clear one another and stay in range. A requirement measured over that motion
-inherits the assumption. `--proven` refuses the file before writing.
+held, clear one another and stay in range. A requirement measured over it inherits
+the assumption. `--proven` refuses the file before writing.
 See [the cam follower](examples/cam_follower.datum).
 
 ```datum

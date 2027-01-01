@@ -2968,7 +2968,8 @@ fn run_assembly(
             // The last word is not that of the requirements alone.
             report::error("the assembly itself did not pass its checks (above)");
         }
-        review.append(measured);
+        review.code = beside_a_write(measured.code, review.code);
+        review.points.extend(measured.points);
     }
     let code = review.publish(checks.proven);
     datum_core::ride_assembly::note("assembly: total", t_front);

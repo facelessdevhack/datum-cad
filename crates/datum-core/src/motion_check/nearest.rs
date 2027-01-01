@@ -41,8 +41,9 @@ const MARGIN_MM: f64 = 0.1;
 const BETWEEN: usize = 40;
 const IN_VAIN: usize = 10;
 /// The most kernel measurements for a pair without meshes that a requirement names or that is
-/// measured on a cut-out, for any other one, and those of all the pairs of a sweep that no
-/// requirement names.
+/// measured on a cut-out, and for one whose way turns back between its samples (a `couple` by a
+/// table or a function: it is as near at several places, and the first of them is told), for any
+/// other one, and those of all the pairs of a sweep that no requirement names.
 const ALONE: usize = 96;
 const FEW: usize = 24;
 /// The same for a worm and its wheel, one of which takes seconds.
@@ -55,6 +56,11 @@ const CLOSER: usize = 8;
 /// How many of the poses between the samples that the certificate of a pair measured are taken over,
 /// the nearest first, and how many of those that it knows a bound of.
 const FROM_PROOF: usize = 8;
+
+/// Where a gap (mm) stands among others: two that are the same stand side by side, whatever their last digits say.
+pub fn gap_rank(gap: f64) -> i64 {
+    (gap / SAME_MM).round() as i64
+}
 
 /// What the certificate of a pair knows of one pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -352,6 +358,7 @@ pub(super) fn gaps(
                 _ if !crate::collide::enabled() => SWITCHED_OFF,
                 None if p.asked || small => ALONE,
                 _ if !p.asked && s.crossed.contains(&(out[p.at].a, out[p.at].b)) => SLOW,
+                _ if s.path.bends(p.task.on[0], p.task.on[1]) => ALONE,
                 _ => FEW,
             };
             if p.is_shared() && most > free && !now.is_empty() {
@@ -422,8 +429,7 @@ impl Pair {
             if s.path.may_move(a, b) {
                 return 0.;
             }
-            let way =
-                (self.task.along(s.path, w[0].q, w[1].q)).map_or(f64::INFINITY, |t| t.approach);
+            let way = (self.task.along(s.path, w[0].q, w[1].q)).map_or(f64::INFINITY, |t| t.travel);
             // Every pose between is within the whole way of both ends, and the two ways to them add up to it.
             let from_an_end = w[0].low.max(w[1].low) - way;
             from_an_end.max(0.5 * (w[0].low + w[1].low - way)).max(0.0)
