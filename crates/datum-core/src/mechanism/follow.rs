@@ -108,8 +108,6 @@ pub(super) struct Leg<'a> {
     fixed: Vec<Vec<bool>>,
     from: Vec<Vec<f64>>,
     to: Vec<Vec<f64>>,
-    /// A driver that closes a loop is no coordinate of the tree but an equation of its cut.
-    cuts: Vec<Option<(f64, f64)>>,
     unknowns: Vec<(usize, usize)>,
     reach: Vec<CoordinateReach>,
     /// What a radian of each mechanism joint counts in mm: its own arm ([`Leg::measure_arms`]).
@@ -164,7 +162,8 @@ impl Stand {
                     .map(|x| seen(&was, then, x, i) * seen(&is, cut, x, k))
                     .sum()
             };
-            for (row, n) in row_vectors(*kind) {
+            for (row, axes) in row_vectors(*kind) {
+                let n = axes.len();
                 let row = first + row;
                 if row + n > rows.nrows() {
                     continue;
@@ -172,7 +171,7 @@ impl Stand {
                 for mut column in rows.column_iter_mut() {
                     let was = [0, 1, 2].map(|k| if k < n { column[row + k] } else { 0.0 });
                     for i in 0..n {
-                        column[row + i] = (0..n).map(|k| turn(i, k) * was[k]).sum();
+                        column[row + i] = (0..n).map(|k| turn(axes[i], axes[k]) * was[k]).sum();
                     }
                 }
             }
@@ -241,52 +240,48 @@ fn stretch(k: &DMatrix<f64>) -> f64 {
 
 /// Whether coordinate `c` of a joint is an angle.
 fn turns(kind: MechKind, c: usize) -> bool {
-    kind.is_angular() || (kind == MechKind::Rest && c == 2)
+    kind.angular(c)
 }
 
 impl<'a> Leg<'a> {
-    /// The motion from the pose `from` (every coordinate) with the drivers at `to` in the end;
-    /// `cuts` has the first and the last value of every driver that closes a loop.
+    /// The motion from the pose `from` with the drivers at `to` in the end.
     pub(super) fn new(
         design: &'a Design,
         walk: &FastWalk,
         mut fixed: Vec<Vec<bool>>,
         mut from: Vec<Vec<f64>>,
         mut to: Vec<Vec<f64>>,
-        cuts: Vec<Option<(f64, f64)>>,
     ) -> Leg<'a> {
+        let mut walk = walk.clone();
+        for cut in &mut walk.cuts {
+            if let Some(j) = cut.joint {
+                for (i, a) in cut.at.iter_mut().enumerate() {
+                    *a = (fixed[j][i] && !cut.kind.table().support).then_some(from[j][i]);
+                }
+            }
+        }
         // A follower is set by the train.
         for c in &walk.couplings {
-            if let Some(f) = fixed.get_mut(c.follower).and_then(|v| v.first_mut()) {
+            if let Some(f) = c.follower.get_mut(&mut fixed) {
                 *f = true;
             }
             for q in [&mut from, &mut to] {
-                if let Some(v) = q.get_mut(c.follower).and_then(|v| v.first_mut()) {
+                if let Some(v) = c.follower.get_mut(q) {
                     *v = 0.0;
                 }
             }
         }
-        // The unknowns: every not-fixed coordinate of a TREE mechanism joint.
-        let mut unknowns: Vec<(usize, usize)> = Vec::new();
-        for e in &walk.tree {
-            if let EdgeMotion::Joint { joint, .. } = e.motion {
-                for (c, &is_fixed) in fixed[joint].iter().enumerate() {
-                    if !is_fixed && !unknowns.contains(&(joint, c)) {
-                        unknowns.push((joint, c));
-                    }
-                }
-            }
-        }
+        let mut unknowns = walk.coordinate_sources(design);
+        unknowns.retain(|&(j, k)| !fixed[j][k]);
         // What each unknown moves, for the Jacobian's columns.
         let reach = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
-        let still = from == to && cuts.iter().flatten().all(|(a, b)| a == b);
+        let still = from == to;
         Leg {
             design,
-            walk: walk.clone(),
+            walk,
             fixed,
             from,
             to,
-            cuts,
             unknowns,
             reach,
             arms: vec![ROT_SCALE_MM; design.mech_joints.len()],
@@ -305,21 +300,22 @@ impl<'a> Leg<'a> {
             }
         }
         let mut walk = self.walk.clone();
-        for (cut, driver) in walk.cuts.iter_mut().zip(&self.cuts) {
-            cut.at = driver.map(|(a, b)| between(a, b));
+        for cut in &mut walk.cuts {
+            if let Some(j) = cut.joint {
+                for (c, a) in cut.at.iter_mut().enumerate() {
+                    if a.is_some() {
+                        *a = Some(q[j][c]);
+                    }
+                }
+            }
         }
         walk
     }
 
     /// The value of coordinate `c` of the driver `j` with the drivers `s` of the way on.
     pub(super) fn driver(&self, j: usize, c: usize, s: f64) -> f64 {
-        let cut = self.walk.cuts.iter().zip(&self.cuts);
-        let mut cut = cut.filter(|(cut, _)| cut.joint == Some(j));
         let of = |q: &[Vec<f64>]| q.get(j).and_then(|q| q.get(c)).copied().unwrap_or(0.0);
-        let (from, to) = match cut.next() {
-            Some((_, Some(way))) => *way,
-            _ => (of(&self.from), of(&self.to)),
-        };
+        let (from, to) = (of(&self.from), of(&self.to));
         from + (to - from) * s
     }
 
@@ -358,7 +354,7 @@ impl<'a> Leg<'a> {
     pub(super) fn solution(&self, mut q: Vec<Vec<f64>>, stop: Option<Stop>) -> PoseSolution {
         let walk = self.at(1.0, &mut q);
         let r = walk.residuals(self.design, &q);
-        let residual = largest(&r);
+        let mut residual = largest(&r);
         let mut rank = 0;
         if !self.unknowns.is_empty() && !r.is_empty() {
             let of = (&self.unknowns[..], &self.reach[..]);
@@ -366,6 +362,37 @@ impl<'a> Leg<'a> {
             rank = numeric_rank(&jac, r.len(), self.unknowns.len());
         }
         let reachable = walk.couple(self.design, &mut q).is_some();
+        for edge in &walk.tree {
+            let EdgeMotion::Joint { joint, .. } = edge.motion else {
+                continue;
+            };
+            let table = self.design.mech_joints[joint].kind.table();
+            if !table.accepts(&q[joint]) {
+                residual = f64::INFINITY;
+            }
+        }
+        let mut placed = None;
+        for cut in &walk.cuts {
+            let Some(j) = cut.joint else { continue };
+            let spec = &self.design.mech_joints[j];
+            if cut.at.len() < 2 || spec.kind.table().support {
+                continue;
+            }
+            let p = placed.get_or_insert_with(|| walk.place(self.design, &q));
+            if !spec.kind.table().accepts(&q[j]) {
+                residual = f64::INFINITY;
+                continue;
+            }
+            let Some(read) = cut.read_all(self.design, j, p, 0.0) else {
+                residual = f64::INFINITY;
+                continue;
+            };
+            for (c, (v, x)) in q[j].iter_mut().zip(read).enumerate() {
+                if cut.at[c].is_none() {
+                    *v = standing_at(spec, c, x);
+                }
+            }
+        }
         PoseSolution {
             coords: q,
             unknowns: self.unknowns.len(),
@@ -391,8 +418,13 @@ impl<'a> Leg<'a> {
     /// loop. `None`: they move none.
     fn moved_loops(&self) -> Option<Leg<'a>> {
         let mut moved = vec![false; self.walk.cuts.len()];
-        for (moved, driver) in moved.iter_mut().zip(&self.cuts) {
-            *moved = driver.is_some_and(|(from, to)| from != to);
+        for (moved, cut) in moved.iter_mut().zip(&self.walk.cuts) {
+            *moved = cut.joint.is_some_and(|j| {
+                cut.at
+                    .iter()
+                    .enumerate()
+                    .any(|(c, a)| a.is_some() && self.from[j][c] != self.to[j][c])
+            });
         }
         for j in (0..self.from.len()).filter(|&j| self.from[j] != self.to[j]) {
             if self.fixed[j].iter().any(|f| *f) {
@@ -456,13 +488,13 @@ impl<'a> Leg<'a> {
             tree,
             cuts: cuts.iter().map(|&c| self.walk.cuts[c].clone()).collect(),
             couplings: self.walk.couplings.clone(),
+            coupling_fault: self.walk.coupling_fault.clone(),
         };
         Some(Leg {
             design: self.design,
             fixed: self.fixed.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
-            cuts: cuts.iter().map(|&c| self.cuts[c]).collect(),
             reach: unknowns.iter().map(|&(j, _)| walk.reach(j)).collect(),
             unknowns,
             walk,
@@ -490,11 +522,6 @@ impl<'a> Leg<'a> {
                 }
             }
         }
-        for (cut, driver) in self.walk.cuts.iter().zip(&self.cuts) {
-            if let (Some(j), Some((from, to))) = (cut.joint, driver) {
-                speed = speed.max((to - from).abs() * self.scale((j, 0)));
-            }
-        }
         speed * part
     }
 
@@ -509,11 +536,11 @@ impl<'a> Leg<'a> {
     }
 
     /// How the parts stand at `placed`.
-    fn stand(&self, walk: &FastWalk, placed: &[Option<Transform>]) -> Stand {
+    fn stand(&self, walk: &FastWalk, q: &[Vec<f64>], placed: &[Option<Transform>]) -> Stand {
         let mut rows = Vec::new();
         let frame = |c: &CutEdge| {
             let first = rows.len();
-            if !FastWalk::cut_residuals(c, placed, &mut rows) {
+            if !walk.loop_rows(self.design, c, q, placed, &mut rows) {
                 return None;
             }
             let a = placed.get(c.member_a).copied()??.compose(&c.f_a);
@@ -537,7 +564,7 @@ impl<'a> Leg<'a> {
         // Rounding in the places of the parts, as the differences see it.
         let placed = walk.place(self.design, &q);
         let far = |t: &Transform| t.trans.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
-        let stand = self.stand(&walk, &placed);
+        let stand = self.stand(&walk, &q, &placed);
         let size = placed.iter().flatten().map(far).fold(1.0, f64::max);
         let rounding = 16.0 * f64::EPSILON * size / STEP;
         let columns = DVector::from_iterator(
@@ -668,16 +695,70 @@ impl<'a> Leg<'a> {
                 || !in_loops(j)
                 || (x[j].iter().zip(&y[j]).enumerate()).all(|(c, (x, y))| little(j, *x, *y, c))
         });
-        let cuts = self.walk.cuts.iter().zip(&self.cuts);
-        tree && cuts
-            .into_iter()
-            .all(|(cut, driver)| match (cut.joint, driver) {
-                (Some(j), Some((first, last))) => {
-                    let at = |s: f64| first + (last - first) * s;
-                    little(j, at(from), at(to), 0)
-                }
-                _ => true,
+        tree && self.walk.cuts.iter().all(|cut| {
+            let Some(j) = cut.joint else {
+                return true;
+            };
+            cut.at.iter().enumerate().all(|(c, a)| {
+                a.is_none() || little(j, self.driver(j, c, from), self.driver(j, c, to), c)
             })
+        })
+    }
+
+    /// A rail closing a tree of prescribed translations has an affine coordinate.
+    /// When a single input determines it monotonically, the inverse also covers
+    /// a dead centre at the end of the range where the Jacobian loses rank.
+    fn inverse_rail(&self, a: &Place, b: &Place) -> bool {
+        let ([(j, k)], [cut], [drive]) = (
+            self.unknowns.as_slice(),
+            self.walk.cuts.as_slice(),
+            self.walk.couplings.as_slice(),
+        ) else {
+            return false;
+        };
+        let Some((i, m)) = drive.prescribed else {
+            return false;
+        };
+        if m.joint != *j
+            || m.component != *k
+            || cut.joint != Some(drive.follower.joint)
+            || !matches!(
+                self.design.mech_joints[drive.follower.joint].kind,
+                MechKind::Rail
+            )
+            || !a.closed()
+            || cut.at.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        let affine = self.walk.tree.iter().all(|edge| {
+            let EdgeMotion::Joint { joint, .. } = edge.motion else {
+                return true;
+            };
+            joint != *j
+                && self.fixed[joint].iter().all(|&fixed| fixed)
+                && (self.from[joint] == self.to[joint]
+                    || matches!(self.design.mech_joints[joint].kind, MechKind::Rail))
+        });
+        let Some((lo, hi)) = self.design.motion_coordinate(m.slot(self.design)).range else {
+            return false;
+        };
+        let law = &self.design.couples[i].law;
+        if !affine
+            || !matches!(law, couple::Law::Formula(_))
+            || ![a, b].iter().all(|p| (lo..=hi).contains(&p.q[*j][*k]))
+            || law.breakpoints(lo, hi).next().is_some()
+        {
+            return false;
+        }
+        let tol = CONVERGED_MM / self.scale((*j, *k));
+        let Some(all) = law.bounds(lo, hi) else {
+            return false;
+        };
+        let Some(inner) = law.bounds(lo + tol, hi - tol) else {
+            return false;
+        };
+        (all.slope.lo >= 0. && inner.slope.lo > 0.) || (all.slope.hi <= 0. && inner.slope.hi < 0.)
     }
 
     /// Whether the linkage gets from `a` to `b` without another pose of it coming near.
@@ -698,7 +779,13 @@ impl<'a> Leg<'a> {
     /// gap across everything the unknowns can do changes no derivative (a pin on a circle that
     /// a straight guide cuts twice). So the loops have to close in the middle as well.
     fn sure(&self, a: &Place, b: &Place) -> bool {
-        if !(b.closed() && a.rank == b.rank && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
+        if !(b.closed() && self.turns_little((&a.q, a.s), (&b.q, b.s))) {
+            return false;
+        }
+        if self.inverse_rail(a, b) {
+            return true;
+        }
+        if a.rank != b.rank {
             return false;
         }
         // The part that sees the least change (all of them say the same about the loops).
@@ -729,7 +816,7 @@ impl<'a> Leg<'a> {
             if r.len() != a.residuals.len() {
                 return None;
             }
-            let stand = self.stand(&walk, &walk.place(self.design, q));
+            let stand = self.stand(&walk, q, &walk.place(self.design, q));
             let rows = DMatrix::from_column_slice(r.len(), 1, &r);
             let by = &a.inverse * a.stand.sees(&stand, on, rows);
             for (&(j, c), d) in self.unknowns.iter().zip(by.iter()) {
@@ -743,7 +830,7 @@ impl<'a> Leg<'a> {
         }
         let r = walk.residuals(self.design, &q);
         // One unit per coordinate has to do for the middle and the end.
-        let stand = self.stand(&walk, &walk.place(self.design, &q));
+        let stand = self.stand(&walk, &q, &walk.place(self.design, &q));
         let middle = change(a, &stand, &self.derivatives(&walk, &q, &r));
         if stretch(&middle.zip_map(&along, |m, e| m.abs().max(e.abs()))) > SURE_CHANGE {
             return false;

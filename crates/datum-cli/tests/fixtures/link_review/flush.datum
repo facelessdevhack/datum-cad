@@ -1,0 +1,14 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let stock = move(box(24mm,12mm,4mm),-12mm,-6mm,-1mm);
+    let slot = cut(stock,move(box(30mm,3.4mm,5mm),-15mm,-1.7mm,0mm));
+    let pin = move(box(1mm,1mm,1mm),-0.5mm,-0.5mm,0mm);
+    let m = cylinder(1mm,1mm,datum_z());
+    let x = rotate(m,0,1,0,90deg);
+    let a = provide(slot.slot,Fit { d: 1mm },m);
+    let b = provide(pin.pin,Fit { d: 2mm },m);
+    rail(provide(slot.guide,Fit { d: 1mm },x),provide(pin.slide,Fit { d: 1mm },x),0mm,1mm,0mm);
+    link(a,b,slide_x(),slide_z(),turn_x(),turn_y(),turn_z());
+    emit assembly(slot,pin);
+}

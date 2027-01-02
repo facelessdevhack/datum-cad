@@ -123,11 +123,13 @@ fn on_a_rack_beside<T>(
 // round bends are mixed up, or the involute touches in a wrong place; why_new=the rack of a bent path; seam=Mesh::held
 #[test]
 fn teeth_round_a_bend_touch_as_long_as_the_outlines_do() {
+    // Sweep the centre (X,Y) around the bend and intersect the line of action
+    // t = X sin α + (Y + π/4) cos α with both surviving flank intervals.
     // From `bent.py`: the involute as points, turned until one meets the flat flank, no formula in common. (It leaves out up
-    // to 0.02 at the base circle.) A straight rack by hand: 1.264.
+    // to 0.02 at the base circle.) With 10 teeth, (3.7315 − 0.5057) / 2.9521 = 1.093.
     let all = [
-        (1e5, 6e-4, 10, 0.15, 1.264, 1.264),
-        (40.0, 1.2, 12, 0.3, 1.545, 1.195),
+        (1e5, 6e-4, 10, 0.15, 1.093, 1.093),
+        (40.0, 1.2, 12, 0.3, 1.5254, 1.0960),
         (60.0, 1.2, 20, 0.2, 1.79, 1.415),
     ];
     for (radius, angle, teeth, off, hollow, round) in all {
@@ -216,17 +218,20 @@ fn straight() -> Rail {
 // rack's tip onto the outline, closed forms. The rack's tips come below the base circle there.
 #[test]
 fn on_a_rack_the_edges_of_the_tips_push_on() {
+    // At 40,001 angles across one pitch, maximize y + x tan α over
+    // the surviving involute clipped at the rack tip. Subtract the nominal
+    // rack travel and take the largest lag over the pitch.
     let mut wrong = Vec::new();
     for (teeth, off, tip, lag) in [
         (29, 0.5, 14.9, Some(0.00089)),
         (29, 0.5, 14.7, Some(0.00418)),
-        (10, 0.4, 5.4, Some(0.00243)),
+        (10, 0.4, 5.4, Some(0.00263)),
         (10, 0.5, 5.3, Some(0.01534)),
-        (10, 0.15, 5.3, Some(0.0)),
-        (10, 0.15, 5.2, Some(0.00017)),
-        (10, 0.15, 5.1, Some(0.00376)),
+        (10, 0.15, 5.3, Some(0.00353)),
+        (10, 0.15, 5.2, Some(0.00410)),
+        (10, 0.15, 5.1, Some(0.00413)),
         (10, 0.5, 5.2, None),
-        (8, 0.15, 4.2, Some(0.00233)),
+        (8, 0.15, 4.2, Some(0.01082)),
         (8, 0.15, 4.05, Some(0.01593)),
         (8, 0.15, 4.0, None),
         (9, 0.3, 4.65, Some(0.0137)),
@@ -353,7 +358,7 @@ fn a_bent_rack_says_how_unevenly_it_turns_the_pinion() {
     for (radius, dir, teeth, off, tip, all) in [
         (1e5, 1.0, 29, 0.5, 15.5, 0.0),
         (40.0, 1.0, 12, 0.3, 7.0, 0.0161),
-        (40.0, -1.0, 12, 0.3, 7.0, 0.0612),
+        (40.0, -1.0, 12, 0.3, 7.0, 0.04573),
         (100.0, 1.0, 29, 0.5, 15.5, 0.0075),
         (100.0, -1.0, 29, 0.5, 15.5, 0.022),
         (100.0, 1.0, 29, 0.5, 14.9, 0.0147),

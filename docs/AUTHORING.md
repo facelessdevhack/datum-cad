@@ -908,6 +908,29 @@ fn gear(module: Length, teeth: Count, pa: Angle = 20deg) -> Solid {
 
 `datum verify` measures the built teeth: the obligation PASSES (exit 0).
 
+### One motion follows another with `couple`
+
+For a leadscrew, bind a pivot to `turn` and a rail to `travel`, then write
+`couple(turn, travel, 8mm / 360deg);`. Give the pivot its range and set the
+pose there. For a cam, give pairs of positions in increasing order of the cam angle.
+For example `[(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]` rises to 12 mm
+and comes back over one turn. The motion follows the chords between samples.
+For an exact rise and return, define `fn lift(a: Angle) -> Length { return 6mm * (1 - cos(a)); }`
+and use `couple(turn, travel, lift);`. The input and result match the two motions.
+The function must be continuous and give zero at zero. Give later parameters defaults.
+
+**Choosing teeth and play.** At 20° the rounded corner of the generating rack has radius
+`0.38 · module`. It cuts a curved root in a spur or helical gear. Below 18 teeth the cut
+also removes some involute. A small pinion can then run out of contact before the next
+tooth takes over. Check the contact ratio and any lag with `datum assembly`.
+
+At the nominal centre distance, two teeth with `0.05mm` of `backlash` each have
+`0.10mm` of play along the pitch circle. Each flank gives up `0.025mm` there.
+A helical gear keeps the same play and outside diameter along its width.
+Use `ring_gear` for the housing of a planetary stage. Its shorter tips clear the
+planet roots while the planet also meshes with the sun. For module 1 and 60 teeth
+at 20°, the inner tip radius is about `29.130mm`.
+
 ### 6.3a Gears that turn each other — `gear_drive`, a planetary gearbox
 
 `gear_drive(a, b)` says that two gears mesh. datum reads the rest from the gears, turns the whole train and checks it. Each
@@ -965,7 +988,7 @@ fn main() {
 
 ```
 PASS: gears `sun` / `planets 1` — the finished teeth hold each other over the whole way (-0.27° to 150.27° of the first gear): contact ratio 1.57, 24 teeth on 18, play 0.100mm (the first gear turns 0.48° in it, the second 0.64°)
-PASS: gears `base` / `planets 1` — the finished teeth hold each other over the whole way (-60.00° to 0.00° of the first gear): contact ratio 1.81, 60 teeth on 18, play 0.100mm (the first gear turns 0.19° in it, the second 0.64°)
+PASS: gears `base` / `planets 1` — the finished teeth hold each other over the whole way (-60.00° to 0.00° of the first gear): contact ratio 1.76, 60 teeth on 18, play 0.100mm (the first gear turns 0.19° in it, the second 0.64°)
 gears: turns for one turn of pivot #1: pivot #0 3.5000, pivot #2 -3.3333, pivot #3 -3.3333, pivot #4 -3.3333
 ```
 
@@ -990,7 +1013,7 @@ in one piece it has no way in.
 | `E0526 … the axes are 21.8000mm apart, 0.8000mm more than the two pitch radii` | the place of one gear: `center_distance(a, b)`, or up to half a module more |
 | `E0526 … the teeth are pressed into each other` | no play: give both gears a `backlash` (0.05 to 0.1 mm each), or 0.1 mm more distance |
 | `E0526 … the teeth go … into each other beside the place where their flanks push` | one of the numbers that it names: `backlash`, distance, teeth on the small gear, or tips turned down |
-| `E0526 … the tips of their teeth meet end on` | fewer teeth on the gear in the ring (about 9 fewer than the ring has); more play does not help |
+| `E0526 … the tips of their teeth meet end on` | reduce the planet tooth count and check again at the new centre distance |
 | `E0526 … the teeth on the finished parts let go of each other` | a bore, a cut or a sector took teeth that are needed: keep them, or give the driving `pivot` its real range; tips turned down too far: leave them higher |
 | PASS, `between two pairs of teeth the edge of a tip pushes on, and the driven gear lags up to 0.004mm there` | works, a little unevenly. For an even drive higher tips or less distance |
 | `E0527 … a tooth on a tooth. Turn the second gear by 10.0000°` | that `rotate`, before the gear is moved to its place |
@@ -1159,6 +1182,10 @@ order (exit 0). Two bolts into one bore in the middle are refused: each needs a 
 To check a specific order, use `assembly(base, steps: [plate, cover])`. To specify the route of
 one member, replace that entry with `way(cover, (0mm, 0mm, -30mm), (10mm, 0mm, 0mm))`.
 Give the legs in insertion order. See [the group and corner example](../examples/stated_steps.datum).
+If two springs push on the same lid, bind their sites with `let left = spring(...);`
+and `let right = spring(...);` and write `assembly(base, steps: [left, right, lid])`.
+If a cover would block a chain's entry, put the entire link list before the cover,
+as in `assembly(track, steps: [post, links, cover])`.
 
 ### 6.4a Located connectors: nest + bolted cover + glue, and the assembled STEP
 
@@ -1601,8 +1628,7 @@ frame from ONE `point_path`, never by hand (no finite-difference frames, no arc-
 teeth fused one by one): sweep the channel / guide along the path, model the carriage once as if
 the path ran along `+Z` through the origin (`+Y` up, `+X` to the left of travel — the frame its
 sections are drawn in) and set it at any `s` with `on_path`; it sits exactly where the sweep is.
-The rack is `rack_along`: one band swept along the stretch it covers with every tooth gap cut in a
-single boolean, a tooth every `π·module` of how far a pinion carried along it ROLLS. Keep its root line off the wall
+The rack is `rack_along`. It cuts rounded gaps into a swept band, one tooth every `π·module` of how far a pinion carried along it ROLLS. Keep its root line off the wall
 face (let the band stand a little proud and reach back into the wall), then `fuse` it in. A complete
 program along these lines is `examples/path_rail_track.datum` (it sweeps a guide groove into the
 floor instead of the stop blocks and shows the carriage at three stations):
@@ -1740,6 +1766,12 @@ For a loose COLLECTION of solids that is not mounted (a print bed, a kit of sepa
 `union` deliverable still exports as one named, grouped STEP, and `obligation(interference(x) <=
 0.0, fdm)` checks every pair of its solids; `import_geometry feld "vendor/ref.stp#product"`
 imports one product of a supplied STEP.
+
+**`link` and `assume`.** For a joint of your own, return a `[Motion]` from a function and spread it into
+`link(a, b, ..motions)`. For example `[slide_x(-5mm, 5mm), turn_z()]` lets a pin
+move along X and turn about its own Z. See LANGUAGE.md §9.5.
+An external hold like `assume(link(a,b), "a magnet holds it")` appears at
+the end of the report. An assumption cannot undo a measured failure.
 
 ### 6.14 A spring-loaded part
 

@@ -23,7 +23,7 @@ use crate::units::{math_builtin, Dimension, MathError, Quantity};
 
 /// A handle to one node of an [`ExprArena`] (its index).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ExprId(u32);
+pub struct ExprId(pub(crate) u32);
 
 impl ExprId {
     /// The node's index into [`ExprArena::nodes`].
@@ -138,7 +138,7 @@ pub struct ExprNode {
 /// The canonical identity of a node, for hash-consing: operands by id, a constant by its
 /// `f64` bits and dimension.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum NodeKey {
+pub(crate) enum NodeKey {
     Param(String),
     Const(u64, Dimension),
     Add(ExprId, ExprId),
@@ -147,6 +147,21 @@ enum NodeKey {
     Div(ExprId, ExprId),
     Neg(ExprId),
     Call(Func, Vec<ExprId>),
+}
+
+impl Node {
+    pub(crate) fn identity(&self) -> NodeKey {
+        match self {
+            Self::Param { name, .. } => NodeKey::Param(name.clone()),
+            Self::Const(q) => NodeKey::Const(q.value.to_bits(), q.dim),
+            Self::Add(a, b) => NodeKey::Add(*a, *b),
+            Self::Sub(a, b) => NodeKey::Sub(*a, *b),
+            Self::Mul(a, b) => NodeKey::Mul(*a, *b),
+            Self::Div(a, b) => NodeKey::Div(*a, *b),
+            Self::Neg(a) => NodeKey::Neg(*a),
+            Self::Call { func, args } => NodeKey::Call(*func, args.clone()),
+        }
+    }
 }
 
 /// Why an expression could not be built or evaluated.
@@ -226,13 +241,12 @@ fn apply_neg(a: Quantity) -> Quantity {
 }
 
 /// `func(args)` through the evaluator's own math table.
-fn apply_call(func: Func, args: &[Quantity]) -> Result<Quantity, ExprError> {
-    match math_builtin(func.builtin_name(), args) {
+pub(crate) fn apply_call(name: &str, args: &[Quantity]) -> Result<Quantity, ExprError> {
+    match math_builtin(name, args) {
         Some(Ok(q)) => Ok(q),
         Some(Err(MathError::Domain(m) | MathError::Signature(m))) => Err(ExprError::Arithmetic(m)),
         None => Err(ExprError::Arithmetic(format!(
-            "`{}` is not a math builtin",
-            func.builtin_name()
+            "`{name}` is not a math builtin"
         ))),
     }
 }
@@ -293,10 +307,11 @@ impl ExprArena {
         self.get(id).map(|n| n.value)
     }
 
-    /// Intern `node` under `key`: the existing id when an equal node exists, else a new
+    /// Intern `node`: the existing id when an equal node exists, else a new
     /// node holding `value`.
-    fn intern(&mut self, key: NodeKey, node: Node, value: Quantity) -> Result<ExprId, ExprError> {
-        if let Some(&id) = self.index.get(&key) {
+    fn intern(&mut self, node: Node, value: Quantity) -> Result<ExprId, ExprError> {
+        let identity = node.identity();
+        if let Some(&id) = self.index.get(&identity) {
             return Ok(id);
         }
         let id = ExprId(u32::try_from(self.nodes.len()).map_err(|_| ExprError::Full)?);
@@ -305,7 +320,7 @@ impl ExprArena {
             dim: value.dim,
             value,
         });
-        self.index.insert(key, id);
+        self.index.insert(identity, id);
         Ok(id)
     }
 
@@ -324,7 +339,6 @@ impl ExprArena {
             };
         }
         self.intern(
-            NodeKey::Param(name.to_string()),
             Node::Param {
                 name: name.to_string(),
                 dim: value.dim,
@@ -335,18 +349,18 @@ impl ExprArena {
 
     /// The constant `q`.
     pub fn constant(&mut self, q: Quantity) -> Result<ExprId, ExprError> {
-        self.intern(NodeKey::Const(q.value.to_bits(), q.dim), Node::Const(q), q)
+        self.intern(Node::Const(q), q)
     }
 
     fn binary(&mut self, op: Binary, a: ExprId, b: ExprId) -> Result<ExprId, ExprError> {
         let value = apply_binary(op, self.operand(a)?, self.operand(b)?)?;
-        let (key, node) = match op {
-            Binary::Add => (NodeKey::Add(a, b), Node::Add(a, b)),
-            Binary::Sub => (NodeKey::Sub(a, b), Node::Sub(a, b)),
-            Binary::Mul => (NodeKey::Mul(a, b), Node::Mul(a, b)),
-            Binary::Div => (NodeKey::Div(a, b), Node::Div(a, b)),
+        let node = match op {
+            Binary::Add => Node::Add(a, b),
+            Binary::Sub => Node::Sub(a, b),
+            Binary::Mul => Node::Mul(a, b),
+            Binary::Div => Node::Div(a, b),
         };
-        self.intern(key, node, value)
+        self.intern(node, value)
     }
 
     /// `a + b` (an error when it fails at the recorded point, as the evaluator's would).
@@ -372,7 +386,7 @@ impl ExprArena {
     /// `-a`.
     pub fn neg(&mut self, a: ExprId) -> Result<ExprId, ExprError> {
         let value = apply_neg(self.operand(a)?);
-        self.intern(NodeKey::Neg(a), Node::Neg(a), value)
+        self.intern(Node::Neg(a), value)
     }
 
     /// `func(args)`.
@@ -381,9 +395,8 @@ impl ExprArena {
             .iter()
             .map(|&a| self.operand(a))
             .collect::<Result<Vec<_>, _>>()?;
-        let value = apply_call(func, &qs)?;
+        let value = apply_call(func.builtin_name(), &qs)?;
         self.intern(
-            NodeKey::Call(func, args.to_vec()),
             Node::Call {
                 func,
                 args: args.to_vec(),
@@ -608,11 +621,22 @@ impl<'a> ExprEval<'a> {
                 .flatten()
                 .unwrap_or(Err(ExprError::UnknownNode(*c)))
         };
-        match node {
+        node.compute(|name, _| self.params.get(name).copied(), arg)
+    }
+}
+
+impl Node {
+    /// Evaluate one node from already evaluated operands in the same graph.
+    pub(crate) fn compute(
+        &self,
+        param: impl Fn(&str, Dimension) -> Option<Quantity>,
+        arg: impl Fn(&ExprId) -> Result<Quantity, ExprError>,
+    ) -> Result<Quantity, ExprError> {
+        match self {
             // A `Count` and a ratio are one scalar group: a parameter declared
             // `Dimensionless` with a bare-number default runs as a `Count`, pinned as a
             // ratio — the evaluator takes either as given, and so does this.
-            Node::Param { name, dim } => match self.params.get(name) {
+            Node::Param { name, dim } => match param(name, *dim) {
                 Some(q) if q.dim != *dim && !(q.dim.is_scalar_like() && dim.is_scalar_like()) => {
                     Err(ExprError::ParamDimension {
                         name: name.clone(),
@@ -621,7 +645,7 @@ impl<'a> ExprEval<'a> {
                     })
                 }
                 Some(q) if !q.value.is_finite() => Err(ExprError::NonFiniteParam(name.clone())),
-                Some(q) => Ok(*q),
+                Some(q) => Ok(q),
                 None => Err(ExprError::MissingParam(name.clone())),
             },
             Node::Const(q) => Ok(*q),
@@ -632,7 +656,7 @@ impl<'a> ExprEval<'a> {
             Node::Neg(a) => Ok(apply_neg(arg(a)?)),
             Node::Call { func, args } => {
                 let qs = args.iter().map(arg).collect::<Result<Vec<_>, _>>()?;
-                apply_call(*func, &qs)
+                apply_call(func.builtin_name(), &qs)
             }
         }
     }

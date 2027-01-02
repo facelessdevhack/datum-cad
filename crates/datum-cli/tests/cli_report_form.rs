@@ -346,6 +346,19 @@ fn telescope_help_warns_about_free_spin() {
 }
 
 #[test]
+fn custom_joint_help_names_the_library_and_the_basis() {
+    for topic in ["pin slot", "scissor lift", "Scotch yoke", "magnet"] {
+        let help = datum(&["help", topic]);
+        for operation in ["links::pin_slot", "`link`", "`assume`"] {
+            assert!(help.stdout.contains(operation), "{topic}: {}", help.stdout);
+        }
+    }
+    let source = datum(&["help", "links::pin_slot"]).stdout;
+    assert!(source.contains("pin_slot(slot: Face, pin: Face, lo: Length, hi: Length)"));
+    assert!(source.contains("across the slot"));
+}
+
+#[test]
 fn help_with_mechanisms_names_real_operations() {
     let mut references = std::collections::BTreeSet::new();
     for &(terms, advice) in mechanisms::ADVICE {
@@ -373,6 +386,13 @@ fn help_with_mechanisms_names_real_operations() {
     for name in references {
         let help = datum(&["help", name]);
         assert_eq!(help.exit, 0, "{name} {}", help.stderr);
+        if let Some(function) = name.strip_prefix("links::") {
+            assert!(
+                help.stdout.contains(&format!("pub fn {function}(")),
+                "{name}"
+            );
+            continue;
+        }
         assert!(
             datum_core::typeck::is_builtin_name(name)
                 || datum_core::typeck::is_yielding_builtin(name),

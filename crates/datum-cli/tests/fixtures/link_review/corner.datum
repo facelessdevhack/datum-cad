@@ -1,0 +1,14 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let top = fuse(move(box(8mm,2mm,1mm),-1mm,-1mm,1.15mm),move(box(2mm,8mm,1mm),-1mm,-1mm,1.15mm));
+    let bottom = move(top,0mm,0mm,-2.3mm);
+    let post = move(box(0.5mm,0.5mm,3.3mm),-1mm,-1mm,-1.15mm);
+    let cage = fuse(top,bottom,post);
+    let pin = move(box(0.5mm,0.5mm,1mm),-0.25mm,-0.25mm,0mm);
+    let m = cylinder(1mm,1mm,datum_z());
+    let a = provide(cage.cage,Fit { d: 1mm },m);
+    let b = provide(pin.pin,Fit { d: 1mm },m);
+    link(a,b,slide_x(0mm,4mm,0mm),slide_y(0mm,4mm,0mm),turn_x(-0.1deg,0.1deg,0deg),turn_y(-0.1deg,0.1deg,0deg),turn_z(-0.1deg,0.1deg,0deg));
+    emit assembly(cage,pin);
+}

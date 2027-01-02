@@ -698,6 +698,19 @@ impl Scene<'_> {
                 return Err(fail("the carried coil is no printed coil".into()));
             };
             let up = p.frame.z_axis();
+            let outside: Vec<_> = present
+                .iter()
+                .enumerate()
+                .map(|(m, &there)| there && !unit(m))
+                .collect();
+            self.reaction(
+                backend,
+                &outside,
+                p.members.a,
+                p.frame.trans,
+                up.map(|x| -x),
+            )
+            .map_err(fail)?;
             let stroke = plan.stroke;
             let length = p.length;
             let centering = if plan.center_coils {

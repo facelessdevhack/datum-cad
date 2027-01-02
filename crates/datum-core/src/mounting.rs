@@ -46,22 +46,20 @@ pub fn suggested_steps(
             step.max(1)
         ))
     };
-    if !order.spring_steps.is_empty()
-        || crate::mounting_pose::has_springs(d, graph)
-        || !crate::part_plan::hinge_prints(d, graph).is_empty()
-    {
-        let step = order
-            .spring_steps
-            .first()
-            .and_then(|s| order.order.iter().position(|&x| x == s.closer))
-            .unwrap_or(1);
-        return reason(step, "a spring cannot be written in `steps:` yet");
+    if !crate::part_plan::hinge_prints(d, graph).is_empty() {
+        return reason(
+            1,
+            "a living hinge is printed with both halves and has no separate mounting step",
+        );
     }
     if order.order.len() < 2 {
         return None;
     }
-    if !order.chain_ways.is_empty() {
-        return reason(order.order.len(), "chain");
+    if !order.carries.is_empty() {
+        return reason(1, "the closing member rides in on its guides");
+    }
+    if order.spring_steps.is_empty() && crate::mounting_pose::has_springs(d, graph) {
+        return reason(1, "the order has no separate spring installation");
     }
     if let Some(m) = order.maneuvers.first() {
         return reason(
@@ -115,15 +113,42 @@ pub fn suggested_steps(
             args.insert(m, (name.clone(), members.clone()));
         }
     }
+    let chain = crate::ride_assembly::chain_links(d, graph);
+    let links = chain.iter().filter_map(|group| group.first().copied());
+    let loads = chain.iter().flat_map(|group| group.iter().skip(1).copied());
+    let chain: Vec<_> = links.chain(loads).collect();
     let mut steps = Vec::new();
     let mut used = std::collections::BTreeSet::new();
     for (at, &m) in order.order.iter().enumerate() {
         if used.contains(&m) {
             continue;
         }
+        if chain.contains(&m) {
+            let names: Option<Vec<_>> = chain
+                .iter()
+                .map(|x| {
+                    let (name, members) = args.get(x)?;
+                    (members.len() == 1).then_some(name.as_str())
+                })
+                .collect();
+            let Some(names) = names else {
+                return reason(at, "give each link and load its own source binding");
+            };
+            steps.push(format!("[{}]", names.join(", ")));
+            used.extend(chain.iter().copied());
+            continue;
+        }
         let Some((name, members)) = args.get(&m) else {
             return reason(at, "member has no source binding");
         };
+        if members.len() > 1
+            && order
+                .spring_steps
+                .iter()
+                .any(|s| members.contains(&s.closer))
+        {
+            return reason(at, "the spring's closing part is inside a group");
+        }
         if members.len() > 1
             && !order.subassemblies.iter().any(|g| {
                 g.members.len() == members.len() && members.iter().all(|x| g.members.contains(x))
@@ -141,6 +166,20 @@ pub fn suggested_steps(
         used.extend(members.iter().copied());
         if at == 0 {
             continue;
+        }
+        for spring in order.spring_steps.iter().filter(|s| s.closer == m) {
+            let site = crate::spring::SpringSiteId(spring.site);
+            let Some(binding) = d
+                .assembly_springs
+                .get(&root)
+                .and_then(|sites| sites.get(&site))
+            else {
+                return reason(
+                    at,
+                    &format!("give spring #{} a source binding", spring.site),
+                );
+            };
+            steps.push(binding.clone());
         }
         if order.fastener_paths.contains_key(&m) {
             return reason(at, "a printed screw is tilted");
@@ -166,6 +205,9 @@ pub fn suggested_steps(
         }
         if legs.len() > 32 || legs.contains(&[0.; 3]) {
             return reason(at, "the path needs different legs");
+        }
+        if !legs.is_empty() && order.spring_steps.iter().any(|s| s.closer == m) {
+            return reason(at, "the spring needs a separate straight closing stroke");
         }
         if legs.is_empty() {
             steps.push(name.clone());

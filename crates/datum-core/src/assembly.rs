@@ -367,6 +367,9 @@ pub struct AssemblyGraph {
     pub dangling: Vec<usize>,
     /// The `gear_drive`s that it has a gear of.
     pub gears: Vec<crate::seating::GearSeat>,
+    /// Additional bearing connector to the pivot placing the same two rigid bodies.
+    /// Each additional bearing still has to close at the resulting placement.
+    pub secondary_bearings: BTreeMap<usize, usize>,
     /// The `rack_drive`s that it has the rack or the pinion of.
     pub racks: Vec<crate::path_rail::seat::RackSeat>,
     /// By member, for those that the source has in a group which is moved as a whole.
@@ -417,6 +420,82 @@ impl AssemblyGraph {
             false => design.interfaces.get(interface)?.frame?,
         };
         Some(Transform::from_frame(&frame))
+    }
+
+    pub(crate) fn joint_edge(&self, design: &Design, joint: usize) -> Option<&AssemblyEdge> {
+        self.edges.iter().find(|e| {
+            design
+                .connectors
+                .get(e.connector)
+                .and_then(|c| c.kind.mech_joint())
+                == Some(joint)
+        })
+    }
+
+    fn bearing_pairs(&self, design: &Design) -> BTreeMap<usize, usize> {
+        let mut secondary = BTreeMap::new();
+        if self.gears.is_empty() || !crate::spring_statics::requested(design) {
+            return secondary;
+        }
+        let fixed = crate::retention::bilateral_clusters(design, self);
+        let shafts: BTreeSet<_> = self
+            .gears
+            .iter()
+            .filter_map(|s| s.members())
+            .flatten()
+            .filter_map(|i| fixed.get(i).copied())
+            .collect();
+        let mut pairs = BTreeMap::new();
+        for e in &self.edges {
+            let (Some(&a), Some(&b)) = (fixed.get(e.a), fixed.get(e.b)) else {
+                continue;
+            };
+            if a == b || !(shafts.contains(&a) || shafts.contains(&b)) {
+                continue;
+            }
+            if matches!(
+                design.connectors.get(e.connector).map(|c| c.kind),
+                Some(ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. })
+            ) {
+                pairs
+                    .entry((a.min(b), a.max(b)))
+                    .or_insert_with(Vec::new)
+                    .push(e.connector);
+            }
+        }
+        for pair in pairs.values().filter(|v| v.len() > 1) {
+            let pivots = pair.iter().filter_map(|&ci| {
+                let ConnectorKind::Pivot { joint } = design.connectors.get(ci)?.kind else {
+                    return None;
+                };
+                let spec = design.mech_joints.get(joint)?;
+                Some((spec.at.is_none(), spec.range.is_none(), ci))
+            });
+            if let Some((_, _, pivot)) = pivots.min() {
+                secondary.extend(
+                    pair.iter()
+                        .filter(|&&ci| ci != pivot)
+                        .map(|&ci| (ci, pivot)),
+                );
+            }
+        }
+        if !secondary.is_empty() && !crate::spring_statics::has_forces(design, self) {
+            secondary.clear();
+        }
+        secondary
+    }
+
+    /// Incident placing edges in source order, as (other member, edge index).
+    fn adjacency(&self) -> Vec<Vec<(usize, usize)>> {
+        let n = self.parts.len();
+        let mut adj = vec![Vec::new(); n];
+        for (ei, e) in self.edges.iter().enumerate() {
+            if e.a < n && e.b < n && !self.secondary_bearings.contains_key(&e.connector) {
+                adj[e.a].push((e.b, ei));
+                adj[e.b].push((e.a, ei));
+            }
+        }
+        adj
     }
 
     /// The number of sub-parts.
@@ -521,6 +600,7 @@ pub(crate) fn graph_over(design: &Design, roots: &[ShapeId]) -> AssemblyGraph {
     };
     let mut graph = crate::seating::connect(design, roots, members);
     graph.gears = crate::seating::gear_seats(design, &graph);
+    graph.secondary_bearings = graph.bearing_pairs(design);
     graph.racks = crate::path_rail::seat::rack_seats(design, &graph);
     graph
 }
@@ -773,29 +853,26 @@ pub(crate) fn walk_with(
         crate::ride::ride_links(design, graph)
     };
 
-    // Adjacency: for each member, the incident edges (with the other endpoint).
-    // Built deterministically from the edge list (connector source order).
-    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n]; // (other_member, edge_index)
-    for (ei, e) in graph.edges.iter().enumerate() {
-        if e.a < n && e.b < n {
-            adj[e.a].push((e.b, ei));
-            adj[e.b].push((e.a, ei));
-        }
-    }
-
+    let adj = graph.adjacency();
     let stacked = crate::stack_height::Heights::of(design, graph);
-    let mut redundant = Vec::new();
+    let mut redundant: Vec<_> = graph.secondary_bearings.keys().copied().collect();
     // BFS from ground. A simple FIFO queue keeps propagation order deterministic.
     let mut queue = std::collections::VecDeque::new();
-    queue.push_back(0usize);
+    queue.push_back((0usize, None));
+    let mut deferred = std::collections::VecDeque::new();
+    let mut unbounded = std::collections::VecDeque::new();
     let mut edge_used = vec![false; graph.edges.len()];
-    while let Some(cur) = queue.pop_front() {
+    while let Some((cur, only)) = queue
+        .pop_front()
+        .or_else(|| deferred.pop_front())
+        .or_else(|| unbounded.pop_front())
+    {
         let cur_tf = match placements[cur] {
             Some(tf) => tf,
             None => continue,
         };
         for &(other, ei) in &adj[cur] {
-            if edge_used[ei] {
+            if edge_used[ei] || only.is_some_and(|one| one != ei) {
                 continue;
             }
             if placements[other].is_some() {
@@ -806,6 +883,21 @@ pub(crate) fn walk_with(
                 continue;
             }
             let edge = &graph.edges[ei];
+            if let Some(ConnectorKind::Motions { joint, .. }) =
+                design.connectors.get(edge.connector).map(|c| c.kind)
+            {
+                if only.is_none() {
+                    let spec = &design.mech_joints[joint];
+                    if (0..spec.kind.table().motions().len())
+                        .any(|i| spec.coordinate(i).range.is_none())
+                    {
+                        unbounded.push_back((cur, Some(ei)));
+                    } else {
+                        deferred.push_back((cur, Some(ei)));
+                    }
+                    continue;
+                }
+            }
             let ride_edge = design
                 .connectors
                 .get(edge.connector)
@@ -838,7 +930,7 @@ pub(crate) fn walk_with(
             edge_used[ei] = true;
             placements[other] = Some(cur_tf.compose(&rel));
             parent[other] = Some(ei);
-            queue.push_back(other);
+            queue.push_back((other, None));
         }
     }
 
@@ -1022,6 +1114,7 @@ pub(crate) fn relative_transform(
         | ConnectorKind::Slide { .. }
         | ConnectorKind::Rail { .. }
         | ConnectorKind::PathRail { .. }
+        | ConnectorKind::Motions { .. }
         | ConnectorKind::Rest { .. }
         | ConnectorKind::Attach
         // A dovetail's two features are always located (eval builds both frames).
@@ -1706,13 +1799,7 @@ pub fn parent_edges(graph: &AssemblyGraph) -> Vec<Option<usize>> {
     if n == 0 {
         return parent;
     }
-    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
-    for (ei, e) in graph.edges.iter().enumerate() {
-        if e.a < n && e.b < n {
-            adj[e.a].push((e.b, ei));
-            adj[e.b].push((e.a, ei));
-        }
-    }
+    let adj = graph.adjacency();
     let mut placed = vec![false; n];
     placed[0] = true;
     let mut queue = std::collections::VecDeque::new();
@@ -1814,6 +1901,11 @@ pub(crate) fn connector_frame_diagnostics(
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut reported_iface: Vec<usize> = Vec::new();
+    if let Some((j, i)) = crate::mechanism::loose_link(design, graph, solved) {
+        let spec = &design.mech_joints[j];
+        let motion = spec.kind.table().motions()[i];
+        diags.push(Diagnostic::error(format!("loose part: no other joint decides `{}` of this link. Give it a range or locate the part independently", motion.name()),spec.span).with_code("E0636"));
+    }
     for e in &graph.edges {
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
@@ -1923,22 +2015,15 @@ pub(crate) fn connector_frame_diagnostics(
             continue;
         };
         let want = wa.compose(&located_twist(design, conn, &solved.coords));
-        let d = [
-            want.trans[0] - wb.trans[0],
-            want.trans[1] - wb.trans[1],
-            want.trans[2] - wb.trans[2],
-        ];
-        let off = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        let (za, zb) = (want.z_axis(), wb.z_axis());
-        let dot = (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2]).clamp(-1.0, 1.0);
-        let mut tilt = dot.acos();
-        // A BOND fixes the full orientation: compare the spin too (the relative
-        // rotation angle), not just the axis.
-        if conn.kind == ConnectorKind::Glued {
-            if let Some((_, a)) = want.inverse().compose(&wb).axis_angle() {
-                tilt = tilt.max(a);
-            }
-        }
+        let (off, rotation) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+        let tilt = if conn.kind.removed_dof().contains(Dof::Rz) {
+            rotation
+        } else {
+            let (za, zb) = (want.z_axis(), wb.z_axis());
+            (za[0] * zb[0] + za[1] * zb[1] + za[2] * zb[2])
+                .clamp(-1.0, 1.0)
+                .acos()
+        };
         if off > 1e-3 || tilt > 1e-6 {
             let name = |i: usize| {
                 design
@@ -1986,7 +2071,11 @@ fn mechanism_closure_diagnostic(
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
     let wb = world_interface_frame(design, graph, solved, conn.b, edge.b)?;
-    let k = if let ConnectorKind::Flexure { joint } = conn.kind {
+    let k = if let Some(joint) = conn
+        .kind
+        .mech_joint()
+        .filter(|_| conn.kind.table().law == crate::joint_table::Law::Flexure)
+    {
         let local = wa.inverse().compose(&wb);
         let measured = local.rot[1][0].atan2(local.rot[0][0]);
         let angle = design
@@ -1995,12 +2084,14 @@ fn mechanism_closure_diagnostic(
             .and_then(|j| j.at)
             .unwrap_or(measured);
         crate::mechanism::joint_motion(design, joint, &[angle])
-    } else if let ConnectorKind::PathRail { joint } = conn.kind {
+    } else if let Some(joint) = conn
+        .kind
+        .mech_joint()
+        .filter(|_| conn.kind.table().law == crate::joint_table::Law::Path)
+    {
         // The travel its frames show (or its driver): only the rest is a closure error.
         let spec = design.mech_joints.get(joint)?;
-        let crate::ir::MechKind::PathRail { rail } = spec.kind else {
-            return None;
-        };
+        let rail = spec.kind.path()?;
         let path = design.path_rails.get(rail)?;
         let e = wa.inverse().compose(&wb);
         let u = path.coordinate(&e, spec.at.unwrap_or(e.trans[2]));
@@ -2009,7 +2100,12 @@ fn mechanism_closure_diagnostic(
         located_twist(design, conn, &solved.coords)
     };
     let want = wa.compose(&k);
-    let (off, ang) = crate::mechanism::closure_residual(conn.kind, &want, &wb);
+    let reference = if matches!(conn.kind, ConnectorKind::Motions { .. }) {
+        &wa
+    } else {
+        &want
+    };
+    let (off, ang) = crate::mechanism::closure_residual(conn.kind, reference, &wb);
     let name = |i: usize| {
         design
             .interfaces
@@ -2053,59 +2149,77 @@ fn driver_conflict_diagnostic(
     want: &Transform,
     wb: &Transform,
 ) -> Option<Diagnostic> {
-    use crate::ir::MechKind;
     let conn = design.connectors.get(ci)?;
     let edge = graph.edges.iter().find(|e| e.connector == ci)?;
     let spec = design.mech_joints.get(conn.kind.mech_joint()?)?;
-    let at = spec.at?;
-    // The coordinate's error: `(W_a·K(at))⁻¹·W_b` is the joint's own motion past its `at`.
+    let table = spec.kind.table();
     let e = want.inverse().compose(wb);
-    let (err, show): (f64, fn(f64) -> String) = match spec.kind {
-        MechKind::Pivot | MechKind::Flexure { .. } => (e.rot[1][0].atan2(e.rot[0][0]), |v| {
-            format!("{:.3}°", v.to_degrees())
-        }),
-        MechKind::Slide | MechKind::Rail => (e.trans[2], |v| format!("{v:.4}mm")),
-        // `want` holds the travel at `at` already: what is left is the travel past it.
-        MechKind::PathRail { rail } => {
-            let r = design.path_rails.get(rail)?;
-            let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
-            let u = r.coordinate(&wa.inverse().compose(wb), at);
-            let err = u - at;
-            let _ = &e;
-            let shown = r.shown(at);
-            if !err.is_finite() || err.abs() <= 1e-3 {
-                return None;
-            }
-            let name = |i: usize| {
-                design
-                    .interfaces
-                    .get(i)
-                    .map(|x| x.face.name.clone())
-                    .unwrap_or_default()
-            };
-            return Some(
-                Diagnostic::error(
-                    format!(
-                        "the pose (`at` s = {shown:.4}mm) of this rail_along `{}` / `{}` \
+    if let Some(rail) = spec.kind.path() {
+        let at = spec.at?;
+        let r = design.path_rails.get(rail)?;
+        let wa = world_interface_frame(design, graph, solved, conn.a, edge.a)?;
+        let u = r.coordinate(&wa.inverse().compose(wb), at);
+        let err = u - at;
+        let shown = r.shown(at);
+        if !err.is_finite() || err.abs() <= 1e-3 {
+            return None;
+        }
+        let name = |i: usize| {
+            design
+                .interfaces
+                .get(i)
+                .map(|x| x.face.name.clone())
+                .unwrap_or_default()
+        };
+        return Some(
+            Diagnostic::error(
+                format!(
+                    "the pose (`at` s = {shown:.4}mm) of this rail_along `{}` / `{}` \
                          conflicts with its loop: the loop closes only with the carriage at s = \
                          {:.4}mm — a build at that pose would violate this driver. Give the \
                          drivers of one loop poses that agree, or drop one `at`",
-                        name(conn.a),
-                        name(conn.b),
-                        shown + err
-                    ),
-                    conn.span,
-                )
-                .with_code("E0776"),
-            );
-        }
-        // A rest's pose is not a driver.
-        MechKind::Rest => return None,
-    };
-    let tol = if spec.kind.is_angular() { 1e-6 } else { 1e-3 };
-    if !err.is_finite() || err.abs() <= tol {
-        return None;
+                    name(conn.a),
+                    name(conn.b),
+                    shown + err
+                ),
+                conn.span,
+            )
+            .with_code("E0776"),
+        );
     }
+    let ordered = matches!(conn.kind, ConnectorKind::Motions { .. });
+    let relative = if ordered {
+        world_interface_frame(design, graph, solved, conn.a, edge.a)?
+            .inverse()
+            .compose(wb)
+    } else {
+        e
+    };
+    let read = table.read(&relative)?;
+    let (at, err, angular) = spec
+        .drivers()
+        .zip(read)
+        .enumerate()
+        .find_map(|(i, (at, x))| {
+            let at = at?;
+            let angular = spec.kind.angular(i);
+            let err = if !ordered {
+                x
+            } else if angular {
+                crate::mechanism::wrap_angle(x - at)
+            } else {
+                x - at
+            };
+            let tol = if angular { 1e-6 } else { 1e-3 };
+            (err.is_finite() && err.abs() > tol).then_some((at, err, angular))
+        })?;
+    let show = |v: f64| {
+        if angular {
+            format!("{:.3}°", v.to_degrees())
+        } else {
+            format!("{v:.4}mm")
+        }
+    };
     let name = |i: usize| {
         design
             .interfaces
@@ -2139,10 +2253,9 @@ fn driver_conflict_diagnostic(
     path.dedup();
     let driver_of = |c: &Connector| {
         let s = design.mech_joints.get(c.kind.mech_joint()?)?;
-        if s.kind == MechKind::Rest {
-            return None;
-        }
-        s.at.map(|a| (s.kind, a))
+        s.drivers()
+            .enumerate()
+            .find_map(|(i, a)| Some((s.kind.angular(i), a?)))
     };
     let drivers: Vec<usize> = path
         .iter()
@@ -2163,7 +2276,7 @@ fn driver_conflict_diagnostic(
                 c.kind.name(),
                 name(c.a),
                 name(c.b),
-                if k.is_angular() {
+                if k {
                     format!("{:.3}°", a.to_degrees())
                 } else {
                     format!("{a:.4}mm")
@@ -2712,44 +2825,25 @@ fn located_dof_held(
                 .iter()
                 .any(|e| e.connector == *ci)
         };
-        // A carriage on a path: it must be stopped before it runs off either end of the
-        // path (and stay captured in its guide on the way). Claimed from the side that moves,
-        // like a rail's: the carriage, or the TRACK when the carriage holds without it (a
-        // carriage fixed to the base, the track travelling over it) — never from neither.
-        if matches!(conn.kind, ConnectorKind::PathRail { .. })
-            && (*member_is_b || !bore_side_proves())
+        if let Some(kind) = conn
+            .kind
+            .table()
+            .claim
+            .filter(|_| *member_is_b || !bore_side_proves())
         {
-            // (The way either moves is the tangent where the carriage IS: the track's own frame
-            // is the path's at the modeled pose, which an `at` leaves.)
-            let at = if *member_is_b {
-                Some(*w)
+            // On a path the tangent is the carriage's axis, even when the track moves.
+            let at = if kind == ClaimKind::Travel && !*member_is_b {
+                world_interface_frame(design, graph, solved, conn.b, *partner).unwrap_or(*w)
             } else {
-                world_interface_frame(design, graph, solved, conn.b, *partner)
-            }
-            .unwrap_or(*w);
+                *w
+            };
             let z = at.z_axis();
             for axis in [z, [-z[0], -z[1], -z[2]]] {
                 mandatory.push(RetentionClaim {
                     connector: *ci,
-                    kind: ClaimKind::Travel,
+                    kind,
                     axis,
                     point: at.trans,
-                    partner: *partner,
-                });
-            }
-        }
-        if matches!(
-            conn.kind,
-            ConnectorKind::Pivot { .. } | ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. }
-        ) && (*member_is_b || !bore_side_proves())
-        {
-            let z = w.z_axis();
-            for axis in [z, [-z[0], -z[1], -z[2]]] {
-                mandatory.push(RetentionClaim {
-                    connector: *ci,
-                    kind: ClaimKind::Axial,
-                    axis,
-                    point: w.trans,
                     partner: *partner,
                 });
             }
@@ -3412,13 +3506,20 @@ pub(crate) fn member_in_words(names: &[String], m: usize) -> String {
 /// de-duplicated deterministically by appending
 /// `-2`, `-3`, … in member order. Used as the product name of the assembled STEP.
 pub fn member_display_names(design: &Design, graph: &AssemblyGraph) -> Vec<String> {
+    let spreads = crate::mounting::applies(design)
+        || design.stated_orders.iter().any(|order| {
+            graph.groups.contains(&order.root)
+                && order.members.iter().any(|step| {
+                    !step.springs.is_empty()
+                        || matches!(step.member, crate::ir::StepMember::Chain(_))
+                })
+        });
     numbered(graph.parts.iter().map(|p| {
         name_here(design, graph, p)
             .map(str::to_string)
             .or_else(|| union_member_name(design, p.shape))
             .or_else(|| {
-                // A mechanism design names spread members (`brett 3`).
-                crate::mounting::applies(design)
+                spreads
                     .then(|| {
                         design
                             .spread_names

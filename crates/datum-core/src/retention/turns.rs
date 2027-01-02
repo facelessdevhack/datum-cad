@@ -180,7 +180,7 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
     let ties = Ties::read(scene, &loops, ci)?;
     let mut held = ties.held;
     let ways = crate::mechanism::gears::RackWays::of(design, scene.graph);
-    let geared = |j: usize| is_rolled(scene.graph, j) || ways.follows(j);
+    let geared = |j: usize| is_rolled(scene.graph, j) || ways.follows(j.into());
     // The drives, those with a value of their own first: they lead, and what follows them is none.
     let ranged = |j: &usize| {
         design
@@ -189,7 +189,7 @@ fn driven(scene: &Scene, ci: usize) -> Option<Arc> {
             .is_some_and(|s| s.range.is_some())
     };
     // (Its own turn is what is asked; its own travel may turn it.)
-    let asked = |j: usize| j == own && design.mech_joints[j].kind != MechKind::Slide;
+    let asked = |j: usize| j == own && !design.mech_joints[j].kind.table().spin;
     let mut order: Vec<usize> = ties.joints.iter().map(|t| t.0).filter(ranged).collect();
     order.retain(|&j| !asked(j) && !geared(j));
     order.sort_by_key(|&j| (design.mech_joints[j].at.is_none(), j));

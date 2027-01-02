@@ -279,6 +279,8 @@ impl PyLoosePartInfo {
 #[derive(Clone, Debug)]
 pub struct PyRetentionClaimInfo {
     #[pyo3(get)]
+    pub basis: String,
+    #[pyo3(get)]
     pub part: String,
     /// Claim kind: `"lift"`, `"spin"`, `"axial"`, or `"travel"`.
     #[pyo3(get)]
@@ -306,6 +308,8 @@ impl PyRetentionClaimInfo {
 #[pyclass(name = "RestContactInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyRestContactInfo {
+    #[pyo3(get)]
+    pub basis: String,
     #[pyo3(get)]
     pub part: String,
     #[pyo3(get)]
@@ -413,6 +417,8 @@ impl PyInsertionStepInfo {
 )]
 #[derive(Clone, Debug)]
 pub struct PyInsertionCheckReport {
+    #[pyo3(get)]
+    pub basis: String,
     /// An order was found. `False` also where none was found and none ruled out.
     #[pyo3(get)]
     pub passed: bool,
@@ -591,6 +597,8 @@ impl PyMotionGapInfo {
 #[pyclass(name = "MotionSweepInfo", module = "datum._native", from_py_object)]
 #[derive(Clone, Debug)]
 pub struct PyMotionSweepInfo {
+    #[pyo3(get)]
+    pub basis: String,
     /// The joint that drives, such as `"rail #0"`.
     #[pyo3(get)]
     pub joint: String,
@@ -715,7 +723,7 @@ fn extract_motion_overlap_mm3(detail: &str) -> Option<f64> {
     prefix[start..].trim().parse::<f64>().ok()
 }
 
-fn append_rendered(diag_text: String, lines: &[String]) -> String {
+pub(crate) fn append_rendered(diag_text: String, lines: &[String]) -> String {
     let mut out = diag_text;
     if !lines.is_empty() {
         if !out.is_empty() && !out.ends_with('\n') {
@@ -898,6 +906,14 @@ pub(crate) fn run_collisions(
     (py_report, report)
 }
 
+pub(crate) fn verdict(status: Status, basis: datum_core::basis::Basis) -> &'static str {
+    if status == Status::Pass && basis != datum_core::basis::Basis::Proven {
+        basis.tag()
+    } else {
+        status.tag()
+    }
+}
+
 pub(crate) fn run_retention(
     shared: &DesignShared,
     scoped: &Design,
@@ -954,7 +970,7 @@ pub(crate) fn run_retention(
     for c in &ret.results {
         let part = member_name(names, c.member);
         let kind = claim_kind_label(c.claim.kind).to_string();
-        let status = c.status.tag().to_string();
+        let status = verdict(c.status, c.basis);
         let blockers: Vec<String> = c.blockers.iter().map(|&b| member_name(names, b)).collect();
         let holder = c.holder.map(|h| member_name(names, h));
         match &holder {
@@ -968,9 +984,10 @@ pub(crate) fn run_retention(
             )),
         }
         claims.push(PyRetentionClaimInfo {
+            basis: c.basis.name().to_string(),
             part,
             kind,
-            status,
+            status: c.status.tag().to_string(),
             blockers,
             holder,
             detail: c.detail.clone(),
@@ -981,15 +998,16 @@ pub(crate) fn run_retention(
     for r in &ret.rests {
         let part = member_name(names, r.member);
         let support = member_name(names, r.support);
-        let status = r.status.tag().to_string();
+        let status = verdict(r.status, r.basis);
         lines.push(format!(
             "rest [{status}]: `{part}` on `{support}` — {}",
             r.detail
         ));
         rests.push(PyRestContactInfo {
+            basis: r.basis.name().to_string(),
             part,
             support,
-            status,
+            status: r.status.tag().to_string(),
             gap_mm: r.gap,
             detail: r.detail.clone(),
         });
@@ -1019,6 +1037,15 @@ pub(crate) fn run_retention(
     (py_report, loose, ret)
 }
 
+pub(crate) fn insertion_line(names: &[String], basis: datum_core::basis::Basis) -> String {
+    let order = names.join(" -> ");
+    if basis == datum_core::basis::Basis::Proven {
+        format!("insertion order: {order}")
+    } else {
+        format!("insertion order ({}): {order}", basis.tag())
+    }
+}
+
 pub(crate) fn run_insertion(
     shared: &DesignShared,
     scoped: &Design,
@@ -1026,6 +1053,7 @@ pub(crate) fn run_insertion(
     solved: &SolveResult,
     names: &[String],
     backend: &mut OcctBackend,
+    basis: datum_core::basis::Basis,
 ) -> (PyInsertionCheckReport, InsertionOrder) {
     let view = (!scoped.threads.is_empty()).then(|| mechanism::check_view(scoped));
     let active = view.as_ref().unwrap_or(scoped);
@@ -1103,7 +1131,7 @@ pub(crate) fn run_insertion(
 
     let mut lines = Vec::new();
     if order.is_ordered() {
-        lines.push(format!("insertion order: {}", order_names.join(" -> ")));
+        lines.push(insertion_line(&order_names, basis));
     } else {
         lines.push(format!("insertion order {}: {}", outcome, order.detail));
     }
@@ -1115,6 +1143,7 @@ pub(crate) fn run_insertion(
     let rendered = append_rendered(diag_text, &lines);
 
     let py_report = PyInsertionCheckReport {
+        basis: basis.name().into(),
         passed: order.is_ordered(),
         outcome,
         order: order_names,
@@ -1260,8 +1289,9 @@ impl AssemblyRecords {
         motion: &MotionReport,
         retention: &RetentionReport,
     ) -> Self {
-        let records = Records::new(&design, graph, solved);
-        let drives = records::drives(Some(motion));
+        let support = retention.support(&design, graph);
+        let records = Records::new(&design, graph, solved, &support);
+        let drives = records::drives(&design, Some(motion));
         let joints = datum_core::machine::joints(&design, graph, solved)
             .iter()
             .map(|j| records.joint(j, &drives))
@@ -1288,7 +1318,8 @@ impl AssemblyRecords {
         let graph = assembly::build_graph_for(&self.design, self.root);
         let solved = assembly::solve(&self.design, &graph);
         let motion = measure_motion(&self.design, &graph, &mut OcctBackend::new(), n);
-        let records = Records::new(&self.design, &graph, &solved);
+        let support = RetentionReport::default().support(&self.design, &graph);
+        let records = Records::new(&self.design, &graph, &solved, &support);
         let mut poses = Vec::new();
         records.poses(Some(&motion), false, |_, pose| poses.push(pose));
         poses
@@ -1319,6 +1350,7 @@ pub(crate) fn run_motion(
     names: &[String],
     backend: &mut OcctBackend,
     steps: usize,
+    support: &retention::Support,
 ) -> (PyMotionCheckReport, MotionReport) {
     let motion = measure_motion(scoped, graph, backend, steps);
     let status = motion.status().tag().to_string();
@@ -1339,11 +1371,7 @@ pub(crate) fn run_motion(
 
     let mut unswept = Vec::new();
     for &j in motion.unswept.iter().chain(&motion.unswept_free) {
-        let label = scoped
-            .mech_joints
-            .get(j)
-            .map(|spec| format!("{} #{j}", spec.kind.form()))
-            .unwrap_or_else(|| format!("joint #{j}"));
+        let label = scoped.motion_name(j);
         if !unswept.contains(&label) {
             unswept.push(label);
         }
@@ -1352,8 +1380,9 @@ pub(crate) fn run_motion(
     let mut sweeps = Vec::with_capacity(motion.sweeps.len());
     for s in &motion.sweeps {
         let spec = &scoped.mech_joints[s.joint];
-        let shown = Shown::of(scoped, s.joint);
-        let joint_label = format!("{} #{}", spec.kind.form(), s.joint);
+        let shown = Shown::of(scoped, s.driver().slot(scoped));
+        let joint_label = scoped.motion_name(s.driver().slot(scoped));
+        let basis = support.motion(scoped, graph, s);
         let sweep_status = s.status().tag().to_string();
 
         let certified = s
@@ -1368,7 +1397,7 @@ pub(crate) fn run_motion(
             .count();
         lines.push(format!(
             "motion [{}] of {} from {} to {} ({} samples): {} pair(s) certified clear, {} clear at every sample",
-            sweep_status,
+            verdict(s.status(),basis),
             joint_label,
             shown.text(s.lo),
             shown.text(s.hi),
@@ -1411,11 +1440,11 @@ pub(crate) fn run_motion(
 
         let mut out_of_range = Vec::with_capacity(s.out_of_range.len());
         for &(j_idx, drive_v, coord_v) in &s.out_of_range {
-            let jspec = &scoped.mech_joints[j_idx];
+            let jspec = &scoped.mech_joints[scoped.motion_ref(j_idx).joint];
             let msg = format!(
                 "{} #{} reaches {} (out of range) at driver {}",
                 jspec.kind.form(),
-                j_idx,
+                scoped.motion_ref(j_idx).number(scoped),
                 Shown::of(scoped, j_idx).text(coord_v),
                 shown.text(drive_v)
             );
@@ -1494,6 +1523,7 @@ pub(crate) fn run_motion(
         core_diags.extend(s.spring_diagnostics.clone());
 
         sweeps.push(PyMotionSweepInfo {
+            basis: basis.name().to_string(),
             joint: joint_label,
             lo: lo_shown,
             hi: hi_shown,
@@ -1594,6 +1624,7 @@ impl<'a> AssemblyMachine<'a> {
 
     pub fn insertion(&self, backend: &mut OcctBackend) -> PyInsertionCheckReport {
         let solved = assembly::solve(&self.scoped, &self.graph);
+        let basis = self.support(backend).overall();
         run_insertion(
             self.shared,
             &self.scoped,
@@ -1601,6 +1632,7 @@ impl<'a> AssemblyMachine<'a> {
             &solved,
             &self.names,
             backend,
+            basis,
         )
         .0
     }
@@ -1624,7 +1656,31 @@ impl<'a> AssemblyMachine<'a> {
         .0
     }
 
+    fn support(&self, backend: &mut OcctBackend) -> datum_core::retention::Support {
+        let ret = if self
+            .scoped
+            .mech_joints
+            .iter()
+            .any(|m| m.assumption.is_some())
+        {
+            let solved = assembly::solve(&self.scoped, &self.graph);
+            run_retention(
+                self.shared,
+                &self.scoped,
+                &self.graph,
+                &solved,
+                &self.names,
+                backend,
+            )
+            .2
+        } else {
+            RetentionReport::default()
+        };
+        ret.support(&self.scoped, &self.graph)
+    }
+
     pub fn motion(&self, backend: &mut OcctBackend, steps: usize) -> PyMotionCheckReport {
+        let support = self.support(backend);
         run_motion(
             self.shared,
             &self.scoped,
@@ -1632,6 +1688,7 @@ impl<'a> AssemblyMachine<'a> {
             &self.names,
             backend,
             steps,
+            &support,
         )
         .0
     }

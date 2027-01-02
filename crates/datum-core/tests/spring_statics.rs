@@ -487,3 +487,249 @@ fn statics_rejects_torque_about_an_unmodeled_hinge_or_bolt_axis() {
         );
     }
 }
+
+const RACK: &str = r#"
+struct Seat { d: Length }
+fn main(){
+    process fdm;
+    let path=point_path([(0mm,0mm,0mm),(60mm,0mm,0mm),(120mm,0mm,0mm)],(0,0,1));
+    let rack=rack_along(path,1mm,20deg,4mm,(5mm,6mm),(-1,0),20mm,110mm);
+    let car=move(box(10mm,4mm,2mm),15mm,-2mm,0mm);
+    let gear=rotate(spur_gear(1mm,10,20deg,4mm),0,0,1,18deg);
+    let cog=on_path(move(rotate(gear,1,0,0,-90deg),0mm,4mm,0mm),path,20mm);
+    let frame=on_path(cylinder(1mm,1mm,datum_z()),path,20mm);
+    let axis=move(cylinder(1mm,1mm,datum_z()),20mm,0mm,2mm);
+    let arm=move(cylinder(1mm,1mm,datum_z()),30mm,0mm,2mm);
+    let fit=Seat{d:1mm}; let hole=Seat{d:1.6mm};
+    rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);
+    pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));
+    rack_drive(rack,cog);
+    load(provide(cog.arm,fit,arm),(0N,1N,0N));
+    emit assembly(rack,car,cog);
+}
+"#;
+
+#[test]
+fn issue_699_the_pinion_load_rolls_the_carriage_to_rest() {
+    // At 2 cos((s - 20)/5) = 0 the first stable equilibrium is s = 20 + 5π/2 mm.
+    let eq = accepted(RACK);
+    let s = 20.0 + eq.pose.coords[0][0];
+    assert!((s - 27.854).abs() < 0.01, "{s}");
+    near(eq.solved.coords[1][0], std::f64::consts::FRAC_PI_2);
+    assert_eq!(eq.stability, Stability::StrictMinimum);
+}
+
+fn driven_rack() -> String {
+    RACK.replace(
+        "spur_gear(1mm,10,20deg,4mm)",
+        "spur_gear(1mm,10,20deg,4mm,0.2mm)",
+    )
+    .replace(
+        "rail_along(rack,provide(car.guide,fit,frame),path,20mm,100mm);",
+        "let guide=provide(car.guide,fit,frame);
+         let track=provide(rack.track,fit,frame);
+         rail_along(rack,guide,path,20mm,100mm,30mm);",
+    )
+    .replace(
+        "pivot(provide(car.a,fit,axis),provide(cog.bore,hole,axis));",
+        "let axle=provide(car.a,fit,axis);
+         let bore=provide(cog.bore,hole,axis);
+         pivot(axle,bore);",
+    )
+    .replace(
+        "load(provide(cog.arm,fit,arm),(0N,1N,0N));",
+        "load(guide,(-10N,0N,0N));
+         obligation(drive_force(track,guide) <= 11N,fdm);
+         obligation(drive_torque(axle,bore) <= 51N*1mm,fdm);",
+    )
+}
+
+#[test]
+fn rack_force_and_equivalent_pinion_torque() {
+    let source = driven_rack();
+    let eq = accepted(&source);
+    let effort = |j| {
+        eq.drivers
+            .iter()
+            .find(|d| d.joint == j)
+            .expect("drive")
+            .effort
+            .value()
+            .expect("unique")
+    };
+    near(effort(0), 10.0);
+    near(effort(1), 50.0);
+    near(eq.pose.coords[1][0], 2.0);
+}
+
+#[test]
+fn the_pinion_load_changes_the_carriage_effort_along_the_rack() {
+    let source = RACK.replace("path,20mm,100mm);", "path,20mm,100mm,20mm);");
+    let eq = accepted(&source);
+    near(eq.drivers[0].effort.value().expect("holding force"), -2.0);
+    let report = compile(&source);
+    let design = report.design.expect("design");
+    let graph = build_graph_for(&design, report.emits[0].shape.expect("rack"));
+    // After 450° the point moves along the rack. After 540° it points back.
+    for (angle, force) in [(450.0_f64, 0.0), (540.0, 2.0)] {
+        let turn = angle.to_radians();
+        let pose = spring_statics::solve(&design, &graph, &[(0, 0, 5.0 * turn)])
+            .expect("settled")
+            .expect("load");
+        near(pose.pose.coords[1][0], turn);
+        near(
+            pose.drivers[0].effort.value().expect("holding force"),
+            force,
+        );
+    }
+}
+
+fn verdicts(source: &str) -> Vec<datum_core::discharge::Status> {
+    let report = compile(source);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let result = datum_core::discharge::discharge_spring_forces(
+        &design,
+        &[report.emits[0].shape.expect("rack")],
+        &mut datum_core::geom::StubBackend::new(),
+    );
+    result.results.iter().map(|r| r.status).collect()
+}
+
+#[test]
+fn rack_torque_limits_bracket_the_holding_effort() {
+    use datum_core::discharge::Status;
+    let source = driven_rack()
+        .replace("path,20mm,100mm,30mm", "path,29mm,31mm,30mm")
+        .replace(
+            "emit assembly",
+            "obligation(drive_torque(axle,bore) <= 49N*1mm,fdm); emit assembly",
+        );
+    assert_eq!(
+        verdicts(&source),
+        [Status::Pass, Status::Pass, Status::Fail]
+    );
+}
+
+fn bending_rack() -> String {
+    driven_rack()
+        .replace(
+            "point_path([(0mm,0mm,0mm),(60mm,0mm,0mm),(120mm,0mm,0mm)],(0,0,1))",
+            "segment_path((0mm,0mm,0mm),0deg,[path_line(30mm),path_turn(50mm,100deg)])",
+        )
+        .replace("(5mm,6mm)", "(10mm,6mm)")
+        .replace("-90deg),0mm,4mm", "-90deg),5mm,4mm")
+        .replace("20mm,0mm,2mm", "20mm,5mm,2mm")
+        .replace("path,20mm,100mm,30mm", "path,29.99mm,30.01mm,30mm")
+        .replace("51N*1mm", "60N*1mm")
+}
+
+#[test]
+fn rack_torque_at_a_tangent_join_has_two_sides() {
+    let source = bending_rack();
+    let eq = accepted(&source);
+    // Straight ds/dφ = 5 mm. Inside the turn the pitch line covers 40/50
+    // of the carriage travel, so the two torques are 50 and 62.5 N·mm.
+    let Effort::Sides([straight, bend]) = eq.drivers[1].effort else {
+        panic!("expected two one-sided torques, got {:?}", eq.drivers);
+    };
+    near(straight, 50.0);
+    near(bend, 62.5);
+    use datum_core::discharge::Status;
+    assert_eq!(verdicts(&source), [Status::Pass, Status::Fail]);
+    assert_eq!(
+        verdicts(&source.replace("60N*1mm", "63N*1mm")),
+        [Status::Pass, Status::Pass]
+    );
+}
+
+#[test]
+fn held_rack_followers_are_checked_for_each_kind_of_effort() {
+    let source = driven_rack().replace("100mm,30mm", "100mm,20mm");
+    let (begin, _) = source.split_once("load(guide").expect("load");
+    for force in [
+        "let coil=torsion_spring(2mm,16mm,6,5mm,5mm,spring_wire_dh);
+         torsion_on(axle,bore,provide(car.left,fit,arm),provide(cog.right,fit,arm),coil,10deg);",
+        "load(guide,(-10N,0N,0N));",
+        "obligation(drive_force(track,guide) <= 11N,fdm);",
+        "obligation(drive_torque(axle,bore) <= 51N*1mm,fdm);",
+    ] {
+        let report = compile(&format!("{begin}{force} emit assembly(rack,car,cog); }}"));
+        assert!(report.accepted(), "{force}: {:?}", report.diagnostics);
+        let mut design = report.design.expect("design");
+        // Source rejects a posed pinion at rack_drive. Supply that same hold
+        // in the IR to exercise the direct statics entry point.
+        design.mech_joints[1].at = Some(0.0);
+        let graph = build_graph_for(&design, report.emits[0].shape.expect("rack"));
+        let result = spring_statics::solve(&design, &graph, &[]);
+        assert!(
+            matches!(&result, Err(d) if d.code.as_deref() == Some("E0841")
+            && d.message.contains("follower")),
+            "{force}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn the_pinion_driving_into_a_bend_keeps_both_torques() {
+    // At 2 radians the pinion has rolled 10 mm from home to the join.
+    let source = bending_rack()
+        .replace("path,29.99mm,30.01mm,30mm", "path,20mm,90mm")
+        .replace("pivot(axle,bore);", "pivot(axle,bore,1.9rad,2.1rad,2rad);")
+        .replace("obligation(drive_force(track,guide) <= 11N,fdm);", "");
+    let eq = accepted(&source);
+    near(eq.pose.coords[0][0], 10.0);
+    let Effort::Sides([straight, bend]) = eq.drivers[0].effort else {
+        panic!("expected two one-sided torques, got {:?}", eq.drivers);
+    };
+    near(straight, 50.0);
+    near(bend, 62.5);
+}
+
+#[test]
+fn follower_stop_bound_includes_the_contact_slope() {
+    // At 0 mm the slope is 1, so 10 N / 1 = 10 N. The secant to 1 mm gives 10 / 2 = 5 N.
+    let source = PLUNGER
+        .replace(
+            "rail(g, c, 0mm, 8mm);",
+            "
+            let travel = rail(g, c, -2mm, 8mm);
+            let input = box(8mm, 8mm, 3mm);
+            let ia = provide(base.input, Seat { d: 1mm }, rail_origin);
+            let ib = provide(input.jaw, Seat { d: 1mm }, carriage_origin);
+            let leader = rail(ia, ib, -2mm, 2mm);
+            couple(leader, travel, [(-2mm,-2mm),(0mm,0mm),(0.1mm,0.1mm),(1mm,2mm),(2mm,3mm)]);",
+        )
+        .replace("spring(a, b, coil, spring_rod(guide, 0.7mm));", "")
+        .replace("load(c,", "load(ib,")
+        .replace(
+            "spring_stop(provide(base.stop",
+            "let lower_stop = spring_stop(provide(base.stop",
+        )
+        .replace(
+            "stop_reaction(stop) >= 3N",
+            "stop_reaction(lower_stop) <= 6N",
+        )
+        .replace(
+            "assembly(base, moving, cap)",
+            "assembly(base, moving, cap, input)",
+        );
+    let result = accepted(&source);
+    let stop = &result.stops[0];
+    near(stop.reaction.value().unwrap(), 10.);
+    assert!(
+        stop.bounds.lower > 6. && stop.bounds.upper.is_some_and(|u| u >= 10.),
+        "{stop:?}"
+    );
+    // Change the slope to 2 within the contact tolerance. Both 10/1 and 10/2 N
+    // must lie in the interval even though the measured contact is on just one side.
+    let near_knot = source.replace(
+        "(0.1mm,0.1mm),(1mm,2mm)",
+        "(0.0000005mm,0.0000005mm),(1mm,1.9999995mm)",
+    );
+    let bounds = accepted(&near_knot).stops[0].bounds;
+    assert!(
+        bounds.lower <= 5. && bounds.upper.is_some_and(|u| u >= 10.),
+        "{bounds:?}"
+    );
+}

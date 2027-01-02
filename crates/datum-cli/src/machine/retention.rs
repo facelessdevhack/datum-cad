@@ -26,7 +26,7 @@ impl Machine<'_> {
                 Status::Indeterminate => "INDETERMINATE",
             };
             let text = format!("part #{} {on} {way} — {}", r.member, r.detail);
-            report::check("retention", r.status, tag, text);
+            report::check_on("retention", r.status, tag, text, r.basis);
             // (What passed is counted there.)
             if report::json() && !(report::brief() && r.status == Status::Pass) {
                 let (span, value) = self.records.claim(r);

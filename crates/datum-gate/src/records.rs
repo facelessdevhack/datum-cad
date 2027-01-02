@@ -54,6 +54,8 @@ records! {
         axis: Option<[f64; 3]>,
     }
     AssemblyBody {
+        #[serde(skip_serializing_if="Option::is_none")]
+        basis: Option<String>,
         body: String,
         parts: Vec<String>,
         part_numbers: Vec<usize>,
@@ -122,6 +124,9 @@ records! {
         reason: String,
     }
     AssemblyMotion {
+        basis: String,
+        #[serde(skip_serializing_if="Vec::is_empty")]
+        assumptions: Vec<String>,
         drive: Option<String>,
         unit: Option<String>,
         #[serde(rename = "from")]
@@ -144,6 +149,7 @@ records! {
         met_within_mm: Option<f64>,
     }
     RetentionClaim {
+        basis: String,
         part: String,
         partner: String,
         connector: Option<String>,
@@ -182,6 +188,7 @@ impl Body {
 
 /// One emitted assembly.
 pub struct Records<'a> {
+    support: &'a datum_core::retention::Support,
     pub design: &'a Design,
     pub graph: &'a AssemblyGraph,
     /// The machine as it is emitted.
@@ -204,6 +211,7 @@ impl<'a> Records<'a> {
         design: &'a Design,
         graph: &'a AssemblyGraph,
         solved: &'a SolveResult,
+        support: &'a datum_core::retention::Support,
     ) -> Records<'a> {
         let names = datum_core::assembly::member_display_names(design, graph);
         let required = datum_core::motion_check::required_gaps(design, graph);
@@ -218,6 +226,7 @@ impl<'a> Records<'a> {
             })
             .collect();
         Records {
+            support,
             design,
             graph,
             solved,
@@ -250,7 +259,9 @@ impl<'a> Records<'a> {
     }
 
     pub fn body(&self, b: &Body) -> AssemblyBody {
+        let basis = self.support.bodies(b.members.iter().copied());
         AssemblyBody {
+            basis: (basis != datum_core::basis::Basis::Proven).then(|| basis.name().to_owned()),
             body: b.name.clone(),
             parts: b.members.iter().map(|&m| self.name(m)).collect(),
             part_numbers: b.members.clone(),
@@ -263,36 +274,43 @@ impl<'a> Records<'a> {
     }
 
     pub fn joint(&self, j: &Joint, drives: &[usize]) -> AssemblyJoint {
-        let scale = Scale::of(self.design, j.joint);
+        let slot = datum_core::ir::MotionRef {
+            joint: j.joint,
+            component: j.component,
+        }
+        .slot(self.design);
+        let scale = Scale::of(self.design, slot);
         let side = |i: usize| JointSide {
             part: self.name(j.members[i]),
             interface: j.interfaces[i].clone(),
             body: self.body_of(j.members[i]).into(),
         };
         AssemblyJoint {
-            joint: self.joint_name(j.joint),
+            joint: self.joint_name(slot),
             form: j.kind.form().into(),
             a: side(0),
             b: side(1),
             unit: scale.unit().into(),
-            range: self.design.mech_joints[j.joint]
+            range: self
+                .design
+                .motion_coordinate(slot)
                 .range
                 .map(|(lo, hi)| [scale.value(lo), scale.value(hi)]),
             value: j.value.map(|v| scale.value(v)),
-            is_drive: drives.contains(&j.joint),
+            is_drive: drives.contains(&slot),
             point_mm: j.point.map(exact_all),
             axis: j.axis.map(exact_all),
         }
     }
 }
 
-pub fn drives(motion: Option<&MotionReport>) -> Vec<usize> {
+pub fn drives(design: &Design, motion: Option<&MotionReport>) -> Vec<usize> {
     motion
         .into_iter()
         .flat_map(|m| {
             m.sweeps
                 .iter()
-                .map(|s| s.joint)
+                .map(|s| s.driver().slot(design))
                 .chain(m.unswept.iter().copied())
         })
         .collect()

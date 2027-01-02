@@ -9,8 +9,9 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::{self, AssemblyGraph, SolveResult, Transform};
+use crate::curve::Interval;
 use crate::diag::{Diagnostic, Label};
-use crate::ir::{ConnectorKind, Design, MechKind, Metric, ShapeId};
+use crate::ir::{ConnectorKind, Design, MechKind, Metric, MotionRef, ShapeId};
 use crate::mechanism::{self, CoordOverride, PoseSolution, StaticsConstraint, StaticsWalk};
 use crate::span::Span;
 use crate::spring::{AxialGap, Owner, PartFrame, SpringBindings, SpringEnd, SpringKind};
@@ -19,7 +20,7 @@ mod finished;
 mod numeric;
 pub(crate) use finished::{location as proof_location, stop_diagnostic};
 pub use finished::{FinishedStatics, StaticsProof, VerifiedStop};
-use numeric::{add_scaled, dot, inf_norm, Basis, Linearization};
+use numeric::{add_scaled, dot, inf_norm, Basis, Linearization, Partial};
 
 const GAP_TOL: f64 = 1e-6;
 const EQUILIBRIUM_TOL: f64 = 1e-6;
@@ -84,6 +85,8 @@ pub struct AppliedLoad {
 pub enum Effort {
     /// A unique scalar in the local balance equations.
     Unique(f64),
+    /// At a path join, the limits from lower and higher arc length, respectively.
+    Sides([f64; 2]),
     /// The geometry can settle with a non-unique allocation of the reactions.
     Indeterminate,
 }
@@ -93,7 +96,7 @@ impl Effort {
     pub fn value(self) -> Option<f64> {
         match self {
             Self::Unique(v) => Some(v),
-            Self::Indeterminate => None,
+            Self::Indeterminate | Self::Sides(_) => None,
         }
     }
 }
@@ -133,6 +136,15 @@ pub struct DriverEffort {
     pub effort: Effort,
 }
 
+impl DriverEffort {
+    pub fn motion(&self) -> MotionRef {
+        MotionRef {
+            joint: self.joint,
+            component: self.component,
+        }
+    }
+}
+
 /// Numerical stability disposition of a successful solve.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stability {
@@ -162,6 +174,10 @@ pub struct Equilibrium {
     pub solved: SolveResult,
     pub stops: Vec<StopState>,
     pub drivers: Vec<DriverEffort>,
+    /// The balance includes an ideal gear mesh or rack.
+    pub geared: bool,
+    /// It includes a motion that a `couple` states: the force goes through it without loss.
+    pub coupled: bool,
     pub stability: Stability,
     /// The dimension of the critical tangent space at the settled pose: the directions the
     /// closures, drivers and loaded stops leave free. Equal to the neutral modes'
@@ -194,16 +210,34 @@ impl Equilibrium {
     }
 }
 
+/// A held follower must be checked even if every joint has an `at`.
+fn spring_balance(design: &Design, graph: Option<&AssemblyGraph>) -> bool {
+    if !design.spring_sites.iter().any(|s| is_elastic(design, s)) {
+        return false;
+    }
+    let Some(graph) = graph else {
+        return !design.gear_drives.is_empty()
+            || !design.rack_drives.is_empty()
+            || design.mech_joints.iter().any(|m| m.at.is_none());
+    };
+    graph.gears.iter().any(|s| s.members().is_some())
+        || crate::path_rail::seat::tied(graph).next().is_some()
+        || graph.edges.iter().any(|edge| {
+            design
+                .connectors
+                .get(edge.connector)
+                .and_then(|c| c.kind.mech_joint())
+                .and_then(|j| design.mech_joints.get(j))
+                .is_some_and(|j| j.at.is_none())
+        })
+}
+
 /// Whether any root can need statics. Fully prescribed Phase 1 mechanisms
 /// without Phase 2 declarations keep their geometric pose and legacy checks.
 pub fn requested(design: &Design) -> bool {
     !design.spring_stops.is_empty()
         || !design.applied_loads.is_empty()
-        || (design
-            .spring_sites
-            .iter()
-            .any(|site| is_elastic(design, site))
-            && design.mech_joints.iter().any(|j| j.at.is_none()))
+        || spring_balance(design, None)
         || design.obligations.iter().any(|o| {
             o.predicate
                 .as_ref()
@@ -215,63 +249,29 @@ pub fn requested(design: &Design) -> bool {
 /// Whether a stop, a load, a spring or the effort of a drive that is asked for belongs to the assembly
 /// `graph`: a design keeps those of all its assemblies.
 pub fn has_forces(design: &Design, graph: &AssemblyGraph) -> bool {
-    forces(design, graph).next().is_some()
-}
-
-/// Where the source has them, the springs last: `(what, where, spring)`.
-fn forces<'a>(
-    design: &'a Design,
-    graph: &'a AssemblyGraph,
-) -> impl Iterator<Item = (&'static str, Span, Option<&'a crate::spring::SpringSite>)> + 'a {
-    let bindings = std::rc::Rc::new(SpringBindings::new(design, graph));
-    let here = {
-        let bindings = bindings.clone();
-        move |f: PartFrame| bindings.owner(f) != Owner::Missing
-    };
-    let drives = design.obligations.iter().filter_map(|o| {
-        let p = o.predicate.as_ref()?;
-        let (a, b, _) = drive_metric(p.metric)?;
-        let ends = [a, b].map(|interface| PartFrame {
-            interface,
-            span: p.span,
-        });
-        Some(("the effort of a drive", p.span, ends))
-    });
-    let stops = design.spring_stops.iter();
-    let stops = stops.map(|s| ("a `spring_stop`", s.span, [s.support, s.hit]));
-    let loads = design.applied_loads.iter();
-    let loads = loads.map(|l| ("a `load`", l.span, [l.site, l.site]));
-    let all = stops.chain(drives).chain(loads);
-    let all = all.filter(move |(_, _, ends)| ends.iter().all(|&f| here(f)));
-    let sites = design.spring_sites.iter();
-    let sites = sites.filter(move |s| !matches!(bindings.resolve(s), Ok(None)));
-    (all.map(|(what, span, _)| (what, span, None)))
-        .chain(sites.map(|s| ("a spring", s.span, Some(s))))
-}
-
-/// `E0841` where forces act in an assembly with a `gear_drive`, or with a rack beside a `rail` or `slide`: a load on one
-/// shaft of a train is not carried on to the others.
-pub(crate) fn geared_diagnostic(design: &Design, graph: &AssemblyGraph) -> Option<Diagnostic> {
-    let gears = graph.gears.iter().find(|s| s.members().is_some());
-    let gears = gears.and_then(|s| Some(("gear_drive", design.gear_drives.get(s.drive)?.span)));
-    let rack = || {
-        let (drive, _) = crate::path_rail::seat::tied(graph).find(|(_, t)| !t.on_path)?;
-        Some(("rack_drive", design.rack_drives.get(drive)?.span))
-    };
-    let (form, drive) = gears.or_else(rack)?;
-    let (what, span, _) =
-        forces(design, graph).find(|f| f.2.is_none_or(|s| is_elastic(design, s)))?;
-    let message = format!(
-        "{what} in an assembly with a `{form}`: how gears carry a force or a torque from one shaft to another is \
-         not worked out yet, so neither where the machine comes to rest nor what its drive needs is known. Take the \
-         `{form}` or the forces (springs, `spring_stop`, `load`, `drive_torque`, `drive_force`) out of this assembly"
-    );
-    let label = Label::new(drive, "these gears turn each other");
-    Some(
-        Diagnostic::error(message, span)
-            .with_code("E0841")
-            .with_label(label),
-    )
+    let bindings = SpringBindings::new(design, graph);
+    let here = |f| bindings.owner(f) != Owner::Missing;
+    design
+        .spring_stops
+        .iter()
+        .any(|s| here(s.support) && here(s.hit))
+        || design.obligations.iter().any(|o| {
+            o.predicate.as_ref().is_some_and(|p| {
+                drive_metric(p.metric).is_some_and(|(a, b, _)| {
+                    [a, b].into_iter().all(|interface| {
+                        here(PartFrame {
+                            interface,
+                            span: p.span,
+                        })
+                    })
+                })
+            })
+        })
+        || design.applied_loads.iter().any(|l| here(l.site))
+        || design
+            .spring_sites
+            .iter()
+            .any(|s| !matches!(bindings.resolve(s), Ok(None)))
 }
 
 fn drive_metric(metric: Metric) -> Option<(usize, usize, bool)> {
@@ -291,6 +291,15 @@ pub fn drive_joint(
     metric: Metric,
     span: Span,
 ) -> Result<Option<usize>, Diagnostic> {
+    Ok(drive_motion(design, graph, metric, span)?.map(|motion| motion.joint))
+}
+
+pub(crate) fn drive_motion(
+    design: &Design,
+    graph: &AssemblyGraph,
+    metric: Metric,
+    span: Span,
+) -> Result<Option<MotionRef>, Diagnostic> {
     let Some((a, b, rotational)) = drive_metric(metric) else {
         return Ok(None);
     };
@@ -303,6 +312,13 @@ pub fn drive_joint(
         rotational,
         span,
     )
+    .map(|selected| selected.map(|drive| drive.motion))
+}
+
+struct Drive {
+    motion: MotionRef,
+    /// Where the motion is that of a pinion, the one that is held in its place.
+    carriage: Option<MotionRef>,
 }
 
 fn resolve_drive(
@@ -313,7 +329,7 @@ fn resolve_drive(
     b: usize,
     rotational: bool,
     span: Span,
-) -> Result<Option<usize>, Diagnostic> {
+) -> Result<Option<Drive>, Diagnostic> {
     let frames = [a, b].map(|interface| PartFrame { interface, span });
     let owners = frames.map(|frame| bindings.owner(frame));
     if owners.contains(&Owner::Missing) {
@@ -328,13 +344,21 @@ fn resolve_drive(
     };
     let mut joints = graph.edges.iter().filter_map(|edge| {
         let c = design.connectors.get(edge.connector)?;
-        if (c.a, c.b, edge.a, edge.b) == (a, b, ma, mb)
-            || (c.a, c.b, edge.a, edge.b) == (b, a, mb, ma)
-        {
-            c.kind.mech_joint()
-        } else {
-            None
-        }
+        let j = c.kind.mech_joint()?;
+        let (first, second) = match (edge.a, edge.b) {
+            pair if pair == (ma, mb) => (a, b),
+            pair if pair == (mb, ma) => (b, a),
+            _ => return None,
+        };
+        // rail_along takes a solid and supplies its own track interface.
+        let track = || {
+            design
+                .interfaces
+                .get(first)
+                .is_some_and(|i| i.locator.is_some())
+                && crate::path_rail::seat::tied(graph).any(|(_, t)| t.rail == j && t.on_path)
+        };
+        (c.b == second && (c.a == first || track())).then_some(j)
     });
     let Some(j) = joints.next() else {
         return Err(diagnostic(
@@ -354,19 +378,38 @@ fn resolve_drive(
             "E0841",
         ));
     };
-    if spec.kind == MechKind::Rest || spec.at.is_none() {
+    // (The carriage is held, so what its pinion needs follows from that.)
+    let carriage = crate::path_rail::seat::tied(graph).find_map(|(_, t)| {
+        let held = || design.motion_coordinate(t.travel().slot(design)).at;
+        (t.pivot == j && spec.drivers().all(|a| a.is_none()) && held().is_some())
+            .then_some(t.travel())
+    });
+    if !spec.drivers().any(|a| a.is_some()) && carriage.is_none() {
         return Err(diagnostic(
             "the drive metric requires a rail, slide or pivot with an explicit at",
             "E0841",
         ));
     }
-    if spec.kind.is_angular() != rotational {
+    let mut matching = spec.drivers().enumerate().filter(|(i, a)| {
+        (a.is_some() || carriage.is_some()) && spec.kind.angular(*i) == rotational
+    });
+    let Some((component, _)) = matching.next() else {
         return Err(diagnostic(
             "use drive_torque for a pivot and drive_force for a rail or slide",
             "E0846",
         ));
+    };
+    if matching.next().is_some() {
+        return Err(diagnostic(
+            "the drive metric selects more than one prescribed motion",
+            "E0841",
+        ));
     }
-    Ok(Some(j))
+    let motion = MotionRef {
+        joint: j,
+        component,
+    };
+    Ok(Some(Drive { motion, carriage }))
 }
 
 fn at_frames(
@@ -665,9 +708,6 @@ fn solve_root(
     finished: Option<&FinishedStatics>,
     include_loads: bool,
 ) -> Result<Option<Equilibrium>, Diagnostic> {
-    if let Some(refused) = geared_diagnostic(design, graph) {
-        return Err(refused);
-    }
     let mut stops = Vec::new();
     let mut loads = Vec::new();
     let mut source = None;
@@ -735,6 +775,7 @@ fn solve_root(
         source.get_or_insert((spec.span, vec![spec.site]));
         loads.push(Load { spec, site });
     }
+    let mut pinions = BTreeSet::new();
     for obligation in &design.obligations {
         let Some(p) = obligation.predicate.as_ref() else {
             continue;
@@ -742,7 +783,10 @@ fn solve_root(
         let Some((a, b, rotational)) = drive_metric(p.metric) else {
             continue;
         };
-        if resolve_drive(design, graph, bindings, a, b, rotational, p.span)?.is_some() {
+        if let Some(drive) = resolve_drive(design, graph, bindings, a, b, rotational, p.span)? {
+            if let Some(rail) = drive.carriage {
+                pinions.insert((drive.motion, rail));
+            }
             source.get_or_insert((
                 p.span,
                 [a, b]
@@ -754,21 +798,7 @@ fn solve_root(
             ));
         }
     }
-    let passive = graph.edges.iter().any(|edge| {
-        design
-            .connectors
-            .get(edge.connector)
-            .and_then(|c| c.kind.mech_joint())
-            .and_then(|j| design.mech_joints.get(j))
-            .is_some_and(|j| j.at.is_none())
-    });
-    if source.is_none()
-        && (!passive
-            || !design
-                .spring_sites
-                .iter()
-                .any(|site| is_elastic(design, site)))
-    {
+    if source.is_none() && !spring_balance(design, Some(graph)) {
         return Ok(None);
     }
     let mut springs = Vec::new();
@@ -827,21 +857,53 @@ fn solve_root(
         return Ok(None);
     };
     let walk = StaticsWalk::new(design, graph, overrides, span)?;
-    let observed = observed_coordinates(&walk, graph.parts.len(), &springs, &stops, &loads);
+    if walk.carried_by()[1] {
+        loads.retain(|l| l.spec.force != [0.; 3] || l.spec.couple != [0.; 3]);
+    }
+    let mut watched = vec![false; graph.parts.len()];
+    let members = springs
+        .iter()
+        .flat_map(|s| s.sites)
+        .chain(stops.iter().flat_map(|s| s.sites))
+        .map(|site| site.member);
+    for m in members {
+        if let Some(w) = watched.get_mut(m) {
+            *w = true;
+        }
+    }
+    let without_loads = (walk.carried_by()[1] && !loads.is_empty())
+        .then(|| observed_coordinates(&walk, &watched, &springs));
+    for load in &loads {
+        if let Some(w) = watched.get_mut(load.site.member) {
+            *w = true;
+        }
+    }
+    let alone = observed_coordinates(&walk, &watched, &springs);
     #[cfg(test)]
-    let observed = {
-        tests::UNOBSERVED.with(|u| u.set(observed.iter().filter(|o| !**o).count()));
+    let alone = {
+        tests::UNOBSERVED.with(|u| u.set(alone.iter().filter(|o| !**o).count()));
         if tests::OBSERVE_ALL.with(Cell::get) {
-            vec![true; observed.len()]
+            vec![true; alone.len()]
         } else {
-            observed
+            alone
         }
     };
+    let load_only: Vec<_> = (walk.coordinates.len() + walk.virtual_count..alone.len())
+        .filter(|&i| alone[i] && without_loads.as_ref().is_some_and(|seen| !seen[i]))
+        .collect();
+    let needed = walk.with_followers(&alone, pinions.iter().map(|p| p.0));
+    let observed: Vec<_> = (0..walk.coordinates.len() + walk.virtual_count)
+        .map(|i| walk.motion(i).is_none_or(|m| needed.contains(&m)))
+        .collect();
     let model = Model {
         design,
         graph,
         walk: &walk,
+        load_only: &load_only,
+        needed: &needed,
         observed: &observed,
+        alone: &alone,
+        pinions: &pinions,
         springs,
         stops,
         loads,
@@ -864,42 +926,20 @@ fn solve_root(
     result.map(Some)
 }
 
-/// Per statics coordinate (joint coordinates, then virtual ones): whether a sample's
+/// Per statics coordinate (joint coordinates, then virtual ones, then the followers of a train): whether a sample's
 /// measured numbers — its constraint rows, spring deformations, stop frames and gaps, load
-/// frames — can depend on it. The members of every spring, stop and load site are watched
+/// frames — can depend on it by itself. The members of every spring, stop and load site are watched
 /// ([`mechanism::StaticsWalk::observes`]); a pivot spring's wind also reads its joint's
 /// coordinate itself. An unobserved coordinate (a part set down on a `rest` that nothing
 /// else touches, say) moves only members no measured number reads.
-fn observed_coordinates(
-    walk: &StaticsWalk,
-    parts: usize,
-    springs: &[Elastic],
-    stops: &[Stop],
-    loads: &[Load],
-) -> Vec<bool> {
-    let mut watched = vec![false; parts];
-    let members = springs
-        .iter()
-        .flat_map(|s| s.sites)
-        .chain(stops.iter().flat_map(|s| s.sites))
-        .chain(loads.iter().map(|l| l.site))
-        .map(|site| site.member);
-    for m in members {
-        if let Some(w) = watched.get_mut(m) {
-            *w = true;
-        }
-    }
+fn observed_coordinates(walk: &StaticsWalk, watched: &[bool], springs: &[Elastic]) -> Vec<bool> {
     let pivots: Vec<usize> = springs
         .iter()
         .filter_map(|s| s.pivot.map(|(j, _)| j))
         .collect();
-    (0..walk.coordinates.len() + walk.virtual_count)
+    (0..walk.coordinates.len() + walk.virtual_count + walk.followers.len())
         .map(|i| {
-            walk.observes(i, &watched)
-                || walk
-                    .coordinates
-                    .get(i)
-                    .is_some_and(|(joint, _)| pivots.contains(joint))
+            walk.observes(i, watched) || walk.motion(i).is_some_and(|m| pivots.contains(&m.joint))
         })
         .collect()
 }
@@ -911,8 +951,14 @@ struct Model<'a> {
     design: &'a Design,
     graph: &'a AssemblyGraph,
     walk: &'a StaticsWalk,
-    /// [`observed_coordinates`] of this model.
+    /// Per unknown, whether it or anything that follows it is among the [`observed_coordinates`].
     observed: &'a [bool],
+    load_only: &'a [usize],
+    needed: &'a BTreeSet<MotionRef>,
+    /// [`observed_coordinates`] of this model.
+    alone: &'a [bool],
+    /// The pinions whose torque is asked for, each with the carriage that is held.
+    pinions: &'a BTreeSet<(MotionRef, MotionRef)>,
     springs: Vec<Elastic>,
     stops: Vec<Stop>,
     loads: Vec<Load>,
@@ -923,6 +969,7 @@ struct Model<'a> {
 
 #[derive(Clone)]
 struct Sample {
+    load_path: Option<BTreeSet<MotionRef>>,
     constraints: Vec<(StaticsConstraint, f64)>,
     lengths: Vec<AxialGap>,
     stops: Vec<[Transform; 2]>,
@@ -1056,20 +1103,56 @@ impl Model<'_> {
     }
 
     fn sample(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
-        self.charge(base.len())?;
-        let q = self.expand(base, x);
+        let mut q = self.expand(base, x)?;
+        let mut sample = self.geometry(&q, x)?;
+        if !self.load_only.is_empty() {
+            let mut seen = self.alone.to_vec();
+            for &i in self.load_only {
+                // Check both sides of a path join. Keep each nonzero contribution
+                // separately so opposing loads cannot hide one another.
+                let mut works = false;
+                for before in [false, true] {
+                    let p = self.partial(x, &mut q, (&sample, &[]), i, before, false)??;
+                    works |= p.largest != 0.
+                        || !p.work.is_finite()
+                        || self
+                            .loads
+                            .iter()
+                            .zip(p.angular)
+                            .any(|(l, w)| l.spec.couple != [0.; 3] && w != [0.; 3]);
+                    if works {
+                        break;
+                    }
+                }
+                seen[i] = works;
+            }
+            if seen != self.alone {
+                sample.load_path = Some(
+                    self.walk
+                        .with_followers(&seen, self.pinions.iter().map(|p| p.0)),
+                );
+            }
+        }
+        Some(sample)
+    }
+
+    fn needed_at<'s>(&'s self, sample: &'s Sample) -> &'s BTreeSet<MotionRef> {
+        sample.load_path.as_ref().unwrap_or(self.needed)
+    }
+
+    /// The sample at the coordinates `q` as they are, whatever ties some of them; `x` for the virtual ones.
+    fn geometry(&self, q: &[Vec<f64>], x: &[f64]) -> Option<Sample> {
+        self.charge(q.len())?;
         let virtual_q = x.get(self.walk.coordinates.len()..).unwrap_or_default();
-        let placements = self.walk.placements(self.design, &q, virtual_q);
-        let (constraints, layout) = self
-            .walk
-            .constraints_with_layout(&q, &placements, virtual_q);
-        self.measure(&q, constraints, placements, layout)
+        let placements = self.walk.placements(self.design, q, virtual_q);
+        let (constraints, layout) = self.walk.constraints_with_layout(q, &placements, virtual_q);
+        self.measure(q, constraints, placements, layout)
     }
 
     /// The sample at `x`, which differs from `from`'s coordinates in entry `index` alone
     /// (`q` / `x` the moved coordinates, expanded and not): only what that coordinate can
     /// move is computed again ([`mechanism::StaticsWalk::delta`]) — the same numbers as
-    /// [`Self::sample`] at `x`, at the same charge to the sampling budget.
+    /// [`Self::geometry`] at `x`, at the same charge to the sampling budget.
     fn sample_moved(
         &self,
         from: &Sample,
@@ -1201,6 +1284,7 @@ impl Model<'_> {
             return None;
         }
         Some(Sample {
+            load_path: None,
             constraints,
             lengths,
             stops,
@@ -1211,17 +1295,168 @@ impl Model<'_> {
         })
     }
 
-    fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Vec<Vec<f64>> {
+    fn expand(&self, base: &[Vec<f64>], x: &[f64]) -> Option<Vec<Vec<f64>>> {
         let mut q = base.to_vec();
         for (&(j, c), &v) in self.walk.coordinates.iter().zip(x) {
             if let Some(slot) = q.get_mut(j).and_then(|row| row.get_mut(c)) {
                 *slot = v;
             }
         }
-        q
+        self.walk.couple(self.design, &mut q)?;
+        Some(q)
+    }
+
+    /// Whether both samples of a difference of a coordinate at `v` differ from it.
+    fn resolves(v: f64) -> bool {
+        v + FD != v && v - FD != v
+    }
+
+    /// The refusal where a `couple` passes force on through a function that has a corner at `x`.
+    fn corner(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Diagnostic> {
+        let q = self.expand(base, x)?;
+        let law = (self.design.couples).get(self.walk.without_slope(
+            self.design,
+            &q,
+            self.needed_at(sample),
+        )?)?;
+        let [leader, follower] = &law.names;
+        let why = format!(
+            "the function that ties {follower} to {leader} has a corner at this position, so the force through it \
+             is not one number. Put `at` beside the corner, or give the `couple` a table: its corners have an \
+             effort from either side"
+        );
+        let label = Label::new(self.span, "statics declared here");
+        Some(
+            Diagnostic::error(why, law.span)
+                .with_code("E0841")
+                .with_label(label),
+        )
+    }
+
+    /// How every joint coordinate changes at `q` along `sign * axis` of the unknowns.
+    fn rates_along(
+        &self,
+        q: &[Vec<f64>],
+        sample: &Sample,
+        axis: &[f64],
+        sign: f64,
+    ) -> Option<Vec<Vec<f64>>> {
+        let mut sum: Vec<Vec<f64>> = q.iter().map(|row| vec![0.0; row.len()]).collect();
+        for (j, &by) in axis.iter().enumerate().take(self.walk.coordinates.len()) {
+            if by == 0.0 {
+                continue;
+            }
+            let by = sign * by;
+            let (rates, _) = self.walk.rates(
+                self.design,
+                q,
+                j,
+                by < 0.,
+                self.needed_at(sample),
+                &BTreeMap::new(),
+            )?;
+            for (sum, rate) in sum.iter_mut().flatten().zip(rates.iter().flatten()) {
+                *sum += by * rate;
+            }
+        }
+        Some(sum)
+    }
+
+    /// How far along `axis` of the unknowns and back from `x` every law and rack of a train goes, at most `step`.
+    fn room(
+        &self,
+        base: &[Vec<f64>],
+        (x, sample): (&[f64], &Sample),
+        axis: &[f64],
+        step: f64,
+    ) -> Option<[f64; 2]> {
+        if !self.walk.geared() {
+            return Some([step; 2]);
+        }
+        let q = self.expand(base, x)?;
+        let room = |sign| {
+            let rates = self.rates_along(&q, sample, axis, sign)?;
+            Some(self.walk.room(self.design, &q, &rates, step))
+        };
+        let (forward, back) = (room(1.)?, room(-1.)?);
+        if forward > 0. && back > 0. {
+            Some([forward.min(back); 2])
+        } else {
+            Some([forward, back])
+        }
+    }
+
+    /// The fastest turn of a train that a measurement sees, in rad, along `axis` of the unknowns: a finite step is
+    /// made smaller by it. 0 without a train.
+    fn max_turn(
+        &self,
+        base: &[Vec<f64>],
+        (x, sample): (&[f64], &Sample),
+        axis: &[f64],
+    ) -> Option<f64> {
+        if !self.walk.geared() {
+            return Some(0.0);
+        }
+        let rates = self.rates_along(&self.expand(base, x)?, sample, axis, 1.)?;
+        let seen = (0..self.alone.len()).filter(|&i| self.alone[i]);
+        let turns = seen.filter_map(|i| self.walk.motion(i)).filter(|m| {
+            let joint = self.design.mech_joints.get(m.joint);
+            joint.is_some_and(|j| j.kind.angular(m.component))
+        });
+        Some(
+            turns
+                .filter_map(|m| m.get(&rates))
+                .chain(axis)
+                .fold(0.0, |most: f64, v| most.max(v.abs())),
+        )
     }
 
     fn difference(&self, base: &[Vec<f64>], x: &[f64], sample: &Sample) -> Option<Linearization> {
+        let mut right = self.difference_beside(base, x, sample, false)?;
+        // A free cusp can balance at zero between two restoring slopes. Keep
+        // the one-sided efforts for held coordinates and active contacts.
+        let free = |d: &Linearization, j: usize| {
+            d.equality.iter().all(|row| row[j] == 0.)
+                && d.stops
+                    .iter()
+                    .zip(&sample.gaps)
+                    .all(|(row, gap)| *gap > GAP_TOL || row[j] == 0.)
+        };
+        let mut incoming = None;
+        for &j in &right.joins {
+            if right.gradient[j] > 0. && free(&right, j) {
+                if incoming.is_none() {
+                    incoming = Some(self.difference_beside(base, x, sample, true)?);
+                }
+                let left = incoming.as_ref()?;
+                if left.gradient[j] <= 0. && free(left, j) {
+                    right.gradient[j] = 0.;
+                }
+            }
+        }
+        Some(right)
+    }
+
+    /// The derivatives of what is measured for each unknown. Each joint coordinate is moved by itself, and what follows
+    /// an unknown adds to its column what it does times its rate: virtual work through any law.
+    fn difference_beside(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        before: bool,
+    ) -> Option<Linearization> {
+        self.difference_with(base, x, sample, before, &BTreeMap::new())
+    }
+
+    fn difference_with(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        before: bool,
+        slopes: &BTreeMap<MotionRef, f64>,
+    ) -> Option<Linearization> {
         let mut out = Linearization::new(
             x.len(),
             sample.constraints.len(),
@@ -1251,118 +1486,172 @@ impl Model<'_> {
                     .chain(frame.rot.iter().flatten())
                     .all(|v| v.is_finite())
             });
-        let mut perturbed = x.to_vec();
-        let mut q = self.expand(base, x);
-        for (j, &v) in x.iter().enumerate() {
-            if v + FD == v || v - FD == v {
-                return None;
+        let mut q = self.expand(base, x)?;
+        let first = x.len();
+        // Per follower the side of a joint of its path that was asked for, and what it does there.
+        let mut done: Vec<Option<(bool, Partial)>> = vec![None; self.walk.followers.len()];
+        for j in 0..x.len() {
+            if let Some(partial) =
+                self.partial(x, &mut q, (sample, &force), j, before, skip_unobserved)?
+            {
+                partial.add_to(&mut out, j, 1.0, true);
             }
-            if skip_unobserved && !self.observed.get(j).copied().unwrap_or(true) {
-                self.charge(q.len())?;
-                self.charge(q.len())?;
-                // Debug builds check that both samples measure what `sample` does.
-                #[cfg(debug_assertions)]
-                for value in [v + FD, v - FD] {
-                    let budget = self.sample_budget.get();
-                    self.sample_budget.set(usize::MAX);
-                    perturbed[j] = value;
-                    let full = self.sample(base, &perturbed);
-                    perturbed[j] = v;
-                    self.sample_budget.set(budget);
-                    debug_assert!(
-                        full.is_some_and(|full| same_measure(&full, sample)),
-                        "an unobserved statics coordinate {j} changes a measured number"
-                    );
-                }
+            let still = skip_unobserved && !self.observed.get(j).copied().unwrap_or(true);
+            if !self.walk.geared() || still || j >= self.walk.coordinates.len() {
                 continue;
             }
-            // Each column moves one coordinate from `sample` (taken at `x`).
-            // (`expand` skips a coordinate without a slot; so does this.)
-            let mut moved = |value: f64| {
-                *perturbed.get_mut(j)? = value;
-                let slot = |q: &mut Vec<Vec<f64>>, value| {
-                    if let Some(&(joint, c)) = self.walk.coordinates.get(j) {
-                        if let Some(slot) = q.get_mut(joint).and_then(|row| row.get_mut(c)) {
-                            *slot = value;
-                        }
-                    }
-                };
-                slot(&mut q, value);
-                let out = self.sample_moved(sample, &q, &perturbed, j);
-                // Debug builds check every incremental column against a full sample.
-                #[cfg(debug_assertions)]
-                {
-                    let budget = self.sample_budget.get();
-                    let full = self.sample(base, &perturbed);
-                    self.sample_budget.set(budget);
-                    let same = match (&out, &full) {
-                        (Some(a), Some(b)) => {
-                            a.constraints.len() == b.constraints.len()
-                                && a.constraints
-                                    .iter()
-                                    .zip(&b.constraints)
-                                    .all(|(x, y)| x.0 == y.0 && x.1.to_bits() == y.1.to_bits())
-                                && a.placements == b.placements
-                                && a.gaps
-                                    .iter()
-                                    .zip(&b.gaps)
-                                    .all(|(x, y)| x.to_bits() == y.to_bits())
-                                && a.lengths
-                                    .iter()
-                                    .zip(&b.lengths)
-                                    .all(|(x, y)| x.length.to_bits() == y.length.to_bits())
-                                && a.loads == b.loads
-                                && a.stops == b.stops
-                        }
-                        (None, None) => true,
-                        _ => false,
-                    };
-                    debug_assert!(same, "incremental statics sample differs at coordinate {j}");
+            let (rates, jumps) =
+                self.walk
+                    .rates(self.design, &q, j, before, self.needed_at(sample), slopes)?;
+            if jumps {
+                out.joins.push(j);
+            }
+            for (k, m) in self.walk.followers.iter().enumerate() {
+                let rate = *m.get(&rates)?;
+                if rate == 0.0 {
+                    continue;
                 }
-                *perturbed.get_mut(j)? = v;
-                slot(&mut q, v);
-                out
-            };
-            let plus = moved(v + FD)?;
-            let minus = moved(v - FD)?;
-            let derivative = |a, b| (a - b) / (2.0 * FD);
-            for ((p, m), row) in plus
-                .constraints
-                .iter()
-                .zip(&minus.constraints)
-                .zip(&mut out.equality)
-            {
-                *row.get_mut(j)? = derivative(p.1, m.1);
+                let side = before == (rate > 0.0);
+                if done[k].as_ref().is_none_or(|(at, _)| *at != side) {
+                    let partial = self.partial(
+                        x,
+                        &mut q,
+                        (sample, &force),
+                        first + k,
+                        side,
+                        skip_unobserved,
+                    )?;
+                    done[k] = Some((side, partial.unwrap_or_default()));
+                }
+                if let Some((_, partial)) = &done[k] {
+                    partial.add_to(&mut out, j, rate, false);
+                }
             }
-            for ((&p, &m), row) in plus.gaps.iter().zip(&minus.gaps).zip(&mut out.stops) {
-                *row.get_mut(j)? = derivative(p, m);
+            let own = self.walk.motion(j);
+            for &(pinion, _) in self.pinions.iter().filter(|p| Some(p.1) == own) {
+                out.pinions.insert(pinion, *pinion.get(&rates)?);
             }
-            let (work, largest) = self.directional_work(&force, &plus, &minus);
-            for ((p, m), angular) in plus.loads.iter().zip(&minus.loads).zip(&mut out.angular) {
-                *angular.get_mut(j)? = angular_derivative(*p, *m);
-            }
-            *out.gradient.get_mut(j)? = work;
-            out.force_scale = out.force_scale.max(largest);
         }
         out.is_finite().then_some(out)
     }
 
-    fn directional_work(&self, force: &[f64], plus: &Sample, minus: &Sample) -> (f64, f64) {
+    /// What the measured numbers change with coordinate `index` of [`StaticsWalk::delta`] alone, per mm or rad of it.
+    /// `Some(None)`: nothing, no number observes it.
+    fn partial(
+        &self,
+        x: &[f64],
+        q: &mut [Vec<f64>],
+        (sample, force): (&Sample, &[f64]),
+        index: usize,
+        before: bool,
+        skip_unobserved: bool,
+    ) -> Option<Option<Partial>> {
+        let motion = self.walk.motion(index);
+        let v = match motion {
+            Some(m) => *m.get(q)?,
+            None => *x.get(index)?,
+        };
+        let seen = self.alone.get(index).copied().unwrap_or(true);
+        if !Self::resolves(v) && (seen || index < x.len()) {
+            return None;
+        }
+        let mut perturbed = x.to_vec();
+        let offsets = match motion.filter(|_| self.walk.geared() && (seen || !skip_unobserved)) {
+            Some(m) => self.walk.offsets(self.design, q, m, FD, before)?,
+            None => [-FD, FD],
+        };
+        // Each difference moves one coordinate from `sample` (taken at `x`).
+        type Measure<'m> = dyn Fn(&[Vec<f64>], &[f64]) -> Option<Sample> + 'm;
+        let mut moved = |value: f64, measure: &Measure| {
+            let set = |q: &mut [Vec<f64>], x: &mut [f64], value: f64| {
+                let slot = match motion {
+                    Some(m) => m.get_mut(q),
+                    None => x.get_mut(index),
+                };
+                slot.map(|slot| *slot = value)
+            };
+            set(q, &mut perturbed, value)?;
+            let out = measure(q, &perturbed);
+            set(q, &mut perturbed, v)?;
+            out
+        };
+        if skip_unobserved && !seen {
+            let joints = self.design.mech_joints.len();
+            self.charge(joints)?;
+            self.charge(joints)?;
+            // Debug builds check that both samples measure what `sample` does.
+            #[cfg(debug_assertions)]
+            for value in [v + FD, v - FD] {
+                let budget = self.sample_budget.get();
+                self.sample_budget.set(usize::MAX);
+                let full = moved(value, &|q, x| self.geometry(q, x));
+                self.sample_budget.set(budget);
+                debug_assert!(
+                    full.is_some_and(|full| same_measure(&full, sample)),
+                    "an unobserved statics coordinate {index} changes a measured number"
+                );
+            }
+            return Some(None);
+        }
+        let [lo, hi] = offsets;
+        if v + hi == v + lo {
+            return None;
+        }
+        let incremental = |q: &[Vec<f64>], x: &[f64]| {
+            let out = self.sample_moved(sample, q, x, index);
+            // Debug builds check every incremental column against a full sample.
+            #[cfg(debug_assertions)]
+            {
+                let budget = self.sample_budget.get();
+                let full = self.geometry(q, x);
+                self.sample_budget.set(budget);
+                let same = match (&out, &full) {
+                    (Some(a), Some(b)) => same_measure(a, b) && a.placements == b.placements,
+                    (None, None) => true,
+                    _ => false,
+                };
+                debug_assert!(
+                    same,
+                    "incremental statics sample differs at coordinate {index}"
+                );
+            }
+            out
+        };
+        let (plus, minus) = (moved(v + hi, &incremental)?, moved(v + lo, &incremental)?);
+        let h = (hi - lo) / 2.0;
+        let derivative = |a, b| (a - b) / (2.0 * h);
+        let (work, largest) = self.directional_work(force, &plus, &minus, h);
+        Some(Some(Partial {
+            equality: (plus.constraints.iter().zip(&minus.constraints))
+                .map(|(p, m)| derivative(p.1, m.1))
+                .collect(),
+            stops: (plus.gaps.iter().zip(&minus.gaps))
+                .map(|(&p, &m)| derivative(p, m))
+                .collect(),
+            angular: (plus.loads.iter().zip(&minus.loads))
+                .map(|(p, m)| angular_derivative(*p, *m, h))
+                .collect(),
+            work,
+            largest,
+        }))
+    }
+
+    fn directional_work(&self, force: &[f64], plus: &Sample, minus: &Sample, h: f64) -> (f64, f64) {
         let spring_work = plus
             .lengths
             .iter()
             .zip(&minus.lengths)
             .zip(force)
-            .map(|((p, m), f)| -f * (p.length - m.length) / (2.0 * FD));
+            .map(|((p, m), f)| -f * (p.length - m.length) / (2.0 * h));
         let load_work =
             plus.loads
                 .iter()
                 .zip(&minus.loads)
                 .zip(&self.loads)
                 .map(|((p, m), load)| {
-                    let translation = sub(p.trans, m.trans).map(|v| v / (2.0 * FD));
+                    let translation = sub(p.trans, m.trans).map(|v| v / (2.0 * h));
                     -dot(&translation, &load.spec.force)
-                        - dot(&angular_derivative(*p, *m), &load.spec.couple)
+                        - dot(&angular_derivative(*p, *m, h), &load.spec.couple)
                 });
         spring_work
             .chain(load_work)
@@ -1420,12 +1709,12 @@ fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
     [b * z - c * y, c * x - a * z, a * y - b * x]
 }
 
-fn angular_derivative(plus: Transform, minus: Transform) -> [f64; 3] {
+fn angular_derivative(plus: Transform, minus: Transform, h: f64) -> [f64; 3] {
     let mut out = [0.0; 3];
     for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
         let w = cross(minus.apply_dir(axis), plus.apply_dir(axis));
         for (v, w) in out.iter_mut().zip(w) {
-            *v += w / (4.0 * FD);
+            *v += w / (4.0 * h);
         }
     }
     out
@@ -1593,12 +1882,12 @@ impl Model<'_> {
             .collect();
         seed.resize(coordinate_count, 0.0);
         let mut x = seed.clone();
-        for &(j, _, at) in &self.walk.drivers {
+        for &(j, component, at) in &self.walk.drivers {
             if self
                 .design
                 .mech_joints
                 .get(j)
-                .and_then(|joint| joint.range)
+                .and_then(|joint| joint.coordinate(component).range)
                 .is_some_and(|(lo, hi)| !(lo..=hi).contains(&at))
             {
                 return Err(fail("a prescribed driver is outside its coordinate range"));
@@ -1608,9 +1897,10 @@ impl Model<'_> {
         let sample = self
             .sample(&base, &x)
             .ok_or_else(|| fail("the closed seed pose could not be evaluated"))?;
-        let seed_diff = self
-            .difference(&base, &x, &sample)
-            .ok_or_else(|| fail("the closed seed derivatives could not be evaluated"))?;
+        let seed_diff = self.difference(&base, &x, &sample).ok_or_else(|| {
+            let corner = self.corner(&base, &x, &sample);
+            corner.unwrap_or_else(|| fail("the closed seed derivatives could not be evaluated"))
+        })?;
         let seed_x = x.clone();
         self.check_couples(&seed_diff, &sample)?;
         let equality_rank = seed_diff.equality_basis().rank();
@@ -1661,7 +1951,9 @@ impl Model<'_> {
                 step /= 2.0;
                 continue;
             }
-            let coordinates = self.expand(&base, &trial);
+            let coordinates = self
+                .expand(&base, &trial)
+                .ok_or_else(|| fail("a follower cannot reach the continuation pose"))?;
             let placed = assembly::walk_with(self.design, self.graph, &coordinates).0;
             if self.outside_range(&placed).is_some() {
                 step /= 2.0;
@@ -1746,7 +2038,9 @@ impl Model<'_> {
                 .all(|(a, b)| a.to_bits() == b.to_bits()))
         .then_some((&sample, &seed_diff));
         let report = self.finish(&ramp, &x, &active, seed_at)?;
-        let coords = self.expand(&base, &x);
+        let coords = self
+            .expand(&base, &x)
+            .ok_or_else(|| fail("a follower cannot reach the settled pose"))?;
         let solved = assembly::walk_with(self.design, self.graph, &coords).0;
         if !self.walk.closes(&solved.placements) {
             return Err(fail(
@@ -1788,11 +2082,14 @@ impl Model<'_> {
         pose.coords = coords;
         pose.residual = report.residuals.closure;
         pose.neutral = Some(report.neutral.coordinates);
+        let [geared, coupled] = self.walk.carried_by();
         Ok(Equilibrium {
             pose,
             solved,
             stops: report.stops,
             drivers: report.drivers,
+            geared,
+            coupled,
             stability: report.stability,
             critical: report.critical,
             neutral_members: report.neutral.members,
@@ -1827,13 +2124,10 @@ impl Model<'_> {
 
     fn clamp_ranges(&self, x: &mut [f64], probe_flexures: bool) {
         for (&(joint, component), v) in self.walk.coordinates.iter().zip(x) {
-            if component != 0 {
-                continue;
-            }
             let Some(spec) = self.design.mech_joints.get(joint) else {
                 continue;
             };
-            let Some((mut lo, mut hi)) = spec.range else {
+            let Some((mut lo, mut hi)) = spec.coordinate(component).range else {
                 continue;
             };
             if probe_flexures
@@ -1970,6 +2264,25 @@ impl Model<'_> {
         }
         let projected_gradient = |q: &[f64]| -> Option<Vec<f64>> {
             let sample = self.sample_near(ramp.base, q, (x, at))?;
+            if self.walk.geared() {
+                let diff = self.difference(ramp.base, q, &sample)?;
+                let gradient = ramp.gradient(&diff, q);
+                let all = system.eq_count() == diff.equality.len();
+                let rows = diff
+                    .equality
+                    .iter()
+                    .zip(&sample.constraints)
+                    .filter(|(_, (kind, _))| {
+                        all || !matches!(kind, StaticsConstraint::UnmodeledReaction { .. })
+                    })
+                    .map(|(row, _)| row)
+                    .chain(system.inequality.iter().map(|&i| &diff.stops[i]));
+                let mut balance = gradient;
+                for (row, multiplier) in rows.zip(&system.multipliers) {
+                    add_scaled(&mut balance, row, -multiplier);
+                }
+                return Some(axes.iter().map(|axis| dot(&balance, axis)).collect());
+            }
             let force: Vec<_> = self
                 .springs
                 .iter()
@@ -2003,7 +2316,7 @@ impl Model<'_> {
                         .zip(&system.multipliers)
                         .map(|(d, multiplier)| d * multiplier / (2.0 * FD))
                         .sum::<f64>();
-                    let (work, _) = self.directional_work(&force, &plus, &minus);
+                    let (work, _) = self.directional_work(&force, &plus, &minus, FD);
                     Some(
                         ramp.fraction * work + (1.0 - ramp.fraction) * dot(&displacement, axis)
                             - reaction,
@@ -2012,16 +2325,20 @@ impl Model<'_> {
                 .collect()
         };
         let mut trial = x.to_vec();
-        let step = HESSIAN_FD / length;
-        add_scaled(&mut trial, direction, step);
+        let step = HESSIAN_FD / length.max(self.max_turn(ramp.base, (x, at), direction)?);
+        let [forward, back] = self.room(ramp.base, (x, at), direction, step)?;
+        if forward + back <= 0.0 {
+            return None;
+        }
+        add_scaled(&mut trial, direction, forward);
         let plus = projected_gradient(&trial)?;
         trial.copy_from_slice(x);
-        add_scaled(&mut trial, direction, -step);
+        add_scaled(&mut trial, direction, -back);
         let minus = projected_gradient(&trial)?;
         Some(
             plus.into_iter()
                 .zip(minus)
-                .map(|(p, m)| (p - m) / (2.0 * step))
+                .map(|(p, m)| (p - m) / (forward + back))
                 .collect(),
         )
     }
@@ -2144,6 +2461,55 @@ struct Report {
 }
 
 impl Model<'_> {
+    fn drivers(
+        &self,
+        sample: &Sample,
+        diff: &Linearization,
+        system: &System<'_>,
+        all: &System<'_>,
+    ) -> Vec<DriverEffort> {
+        let mut drivers: Vec<_> = sample
+            .constraints
+            .iter()
+            .enumerate()
+            .filter_map(|(i, (kind, _))| {
+                let StaticsConstraint::Driver { joint, component } = *kind else {
+                    return None;
+                };
+                let rotational = self.design.mech_joints.get(joint)?.kind.angular(component);
+                let effort = if all.basis.unique(&all.rows, i) {
+                    Effort::Unique(*system.multipliers.get(i)?)
+                } else {
+                    Effort::Indeterminate
+                };
+                Some(DriverEffort {
+                    joint,
+                    component,
+                    rotational,
+                    effort,
+                })
+            })
+            .collect();
+
+        // F ds = T dφ, with the rates of the force balance.
+        for &(pinion, rail) in self.pinions {
+            let torque = || {
+                let force = drivers.iter().find(|d| d.motion() == rail)?;
+                let force = force.effort.value()?;
+                let slope = *diff.pinions.get(&pinion)?;
+                let value = force / slope;
+                (slope.abs() > RANK_TOL && value.is_finite()).then_some(value)
+            };
+            drivers.push(DriverEffort {
+                joint: pinion.joint,
+                component: pinion.component,
+                rotational: true,
+                effort: torque().map_or(Effort::Indeterminate, Effort::Unique),
+            });
+        }
+        drivers
+    }
+
     /// `seed`: the sample and difference already taken at exactly `x` (from `ramp.base`),
     /// whose couples were checked — the same numbers this evaluation would produce, so only
     /// charged again.
@@ -2238,7 +2604,43 @@ impl Model<'_> {
 
         self.check_seated_reactions(sample, diff, &working, &system)?;
 
-        let (stability, critical, neutral) = self.stability(ramp, x, sample, diff, &system)?;
+        let tangent = critical_tangent(diff, &system);
+        let mut drivers = self.drivers(sample, diff, &system, &all);
+        if !diff.joins.is_empty() {
+            if diff.joins.len() > 1 && self.walk.carried_by()[1] {
+                self.common_slopes(ramp.base, x, sample, &working)
+                    .ok_or_else(|| {
+                        self.error(
+                            "cannot balance all free motions with one slope per corner",
+                            "E0843",
+                        )
+                    })?;
+            }
+            let left = &self
+                .difference_beside(ramp.base, x, sample, true)
+                .ok_or_else(|| fail("the incoming effort could not be evaluated"))?;
+            let balance = |contacts| {
+                System::new(sample, left, contacts, &left.gradient, true)
+                    .ok_or_else(|| fail("the incoming effort could not be balanced"))
+            };
+            let other = balance(&working)?;
+            for axis in &tangent {
+                if diff.joins.iter().any(|&j| axis[j].abs() > RANK_TOL) {
+                    self.check_corner(ramp, (x, sample), axis, &working, [&system, &other])?;
+                }
+            }
+            let from_left = self.drivers(sample, left, &other, &balance(&touching)?);
+            for (drive, other) in drivers.iter_mut().zip(from_left) {
+                drive.effort = match (other.effort.value(), drive.effort.value()) {
+                    (Some(a), Some(b)) if a == b => Effort::Unique(a),
+                    (Some(a), Some(b)) => Effort::Sides([a, b]),
+                    _ => Effort::Indeterminate,
+                };
+            }
+        }
+
+        let (stability, critical, neutral) =
+            self.stability(ramp, x, sample, diff, &system, &tangent)?;
         let mut stops = Vec::new();
         for (i, (((s, &frames), &gap), &active)) in self
             .stops
@@ -2291,29 +2693,6 @@ impl Model<'_> {
                 bounds,
             });
         }
-        let drivers = sample
-            .constraints
-            .iter()
-            .enumerate()
-            .filter_map(|(i, (kind, _))| {
-                let StaticsConstraint::Driver { joint, component } = *kind else {
-                    return None;
-                };
-                let rotational = self.design.mech_joints.get(joint)?.kind.is_angular();
-                let effort = if all.basis.unique(&all.rows, i) {
-                    Effort::Unique(*system.multipliers.get(i)?)
-                } else {
-                    Effort::Indeterminate
-                };
-                Some(DriverEffort {
-                    joint,
-                    component,
-                    rotational,
-                    effort,
-                })
-            })
-            .collect();
-
         let loaded_flexure_drives = self
             .walk
             .coordinates
@@ -2421,6 +2800,134 @@ impl Model<'_> {
         Ok(())
     }
 
+    /// One signed follower/leader slope per table corner, shared by every work column.
+    /// Search within the slope intervals, then check the full balance at the chosen slopes.
+    fn common_slopes(
+        &self,
+        base: &[Vec<f64>],
+        x: &[f64],
+        sample: &Sample,
+        working: &[bool],
+    ) -> Option<()> {
+        let q = self.expand(base, x)?;
+        let mut corners = Vec::new();
+        let mut slopes = BTreeMap::new();
+        for c in self
+            .design
+            .couples
+            .iter()
+            .filter(|c| self.needed_at(sample).contains(&c.follower))
+        {
+            let at = *c.leader.get(&q)?;
+            if let Some((a, true)) = c.law.derivative(at, true) {
+                let b = c.law.derivative(at, false)?.0;
+                corners.push((c.follower, a, b));
+                slopes.insert(c.follower, a.midpoint(b));
+            }
+        }
+        if corners.is_empty() {
+            return Some(());
+        }
+        let balance = |slopes: &BTreeMap<MotionRef, f64>| {
+            let d = self.difference_with(base, x, sample, false, slopes)?;
+            let system = System::new(sample, &d, working, &d.gradient, true)?;
+            let ok = system.converged(EQUILIBRIUM_TOL)
+                && system
+                    .stops()
+                    .all(|(_, force)| force >= -EQUILIBRIUM_TOL * system.scale);
+            Some((system.balance, ok))
+        };
+        if balance(&slopes)?.1 {
+            return Some(());
+        }
+        for _ in 0..MAX_NEWTON {
+            let mut changed = false;
+            for &(m, a, b) in &corners {
+                let was = slopes.insert(m, a)?;
+                let (lo, _) = balance(&slopes)?;
+                slopes.insert(m, b);
+                let (mut change, _) = balance(&slopes)?;
+                add_scaled(&mut change, &lo, -1.);
+                let scale = dot(&change, &change);
+                let next = if scale > 0. {
+                    let t = (-dot(&lo, &change) / scale).clamp(0., 1.);
+                    (a + t * (b - a)).clamp(a.min(b), a.max(b))
+                } else {
+                    was
+                };
+                if !next.is_finite() {
+                    return None;
+                }
+                changed |= next != was;
+                slopes.insert(m, next);
+            }
+            if balance(&slopes)?.1 {
+                return Some(());
+            }
+            if !changed {
+                break;
+            }
+        }
+        None
+    }
+
+    /// Test each side separately. A rising first variation on one side can mask
+    /// negative curvature on the other in the central difference.
+    fn check_corner(
+        &self,
+        ramp: &Ramp<'_>,
+        (x, at): (&[f64], &Sample),
+        axis: &[f64],
+        working: &[bool],
+        [right, left]: [&System<'_>; 2],
+    ) -> Result<(), Diagnostic> {
+        let ambiguous = || {
+            self.error(
+                "the energy must rise on both sides of the settled corner",
+                "E0843",
+            )
+        };
+        let turn = self
+            .max_turn(ramp.base, (x, at), axis)
+            .ok_or_else(ambiguous)?;
+        let [forward, back] = self
+            .room(ramp.base, (x, at), axis, HESSIAN_FD / turn.max(1.))
+            .ok_or_else(ambiguous)?;
+        for step in [forward, -back] {
+            let sign = step.signum();
+            let change: f64 = axis
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    let by = v * sign;
+                    by * if by < 0. {
+                        left.balance[i]
+                    } else {
+                        right.balance[i]
+                    }
+                })
+                .sum();
+            if change > EQUILIBRIUM_TOL * right.scale.max(left.scale) {
+                continue;
+            }
+            if change < -EQUILIBRIUM_TOL * right.scale.max(left.scale) || step == 0. {
+                return Err(ambiguous());
+            }
+            let mut trial = x.to_vec();
+            add_scaled(&mut trial, axis, step);
+            let sample = self.sample(ramp.base, &trial).ok_or_else(ambiguous)?;
+            let diff = self
+                .difference_beside(ramp.base, &trial, &sample, step < 0.)
+                .ok_or_else(ambiguous)?;
+            let system =
+                System::new(&sample, &diff, working, &diff.gradient, true).ok_or_else(ambiguous)?;
+            if dot(&system.balance, axis) * sign <= 0. {
+                return Err(ambiguous());
+            }
+        }
+        Ok(())
+    }
+
     fn stability(
         &self,
         ramp: &Ramp<'_>,
@@ -2428,18 +2935,18 @@ impl Model<'_> {
         base_sample: &Sample,
         diff: &Linearization,
         system: &System<'_>,
+        tangent: &[Vec<f64>],
     ) -> Result<(Stability, usize, Undecided), Diagnostic> {
         let ambiguous = |why| self.error(why, "E0843");
         // Positive reaction gives positive first variation for a separating
         // direction. The remaining critical space needs positive curvature.
         // Include weak contacts only for the unilateral feasibility tests.
-        let tangent = critical_tangent(diff, system);
         if tangent.is_empty() {
             return Ok((Stability::StrictMinimum, 0, Undecided::default()));
         }
-        self.check_branch_rank(ramp, (x, base_sample, diff), &tangent, system)?;
+        self.check_branch_rank(ramp, (x, base_sample, diff), tangent, system)?;
         let reduced = self
-            .reduced_hessian(ramp, (x, base_sample), system, &tangent)
+            .reduced_hessian(ramp, (x, base_sample), system, tangent)
             .ok_or_else(|| {
                 ambiguous("could not determine the second variation at the settled pose")
             })?;
@@ -2453,6 +2960,11 @@ impl Model<'_> {
             let mut direction = vec![0.0; x.len()];
             for (axis, d) in tangent.iter().zip(v) {
                 add_scaled(&mut direction, axis, d);
+            }
+            if diff.joins.iter().any(|&j| direction[j].abs() > RANK_TOL) {
+                return Err(ambiguous(
+                    "a combined motion at the corner has no restoring curvature",
+                ));
             }
             modes.push(direction);
         }
@@ -2521,7 +3033,7 @@ impl Model<'_> {
             let of = |&i: &usize| self.walk.coordinates.get(i).copied();
             let neutral = Undecided {
                 members: members.into_iter().collect(),
-                joints: self.walk.joints_moved_by(&moving),
+                joints: self.walk.joints_moved_by(self.design, &moving),
                 coordinates: moving.iter().filter_map(of).collect(),
             };
             Ok((
@@ -2556,7 +3068,7 @@ impl Model<'_> {
                 let evaluated;
                 let (s, d) = if iteration == 0
                     && model.measures_as(trial, x)
-                    && trial.iter().all(|&v| v + FD != v && v - FD != v)
+                    && trial.iter().all(|&v| Self::resolves(v))
                 {
                     model.charge(ramp.base.len())?;
                     model.charge_many(2 * trial.len(), ramp.base.len())?;
@@ -2615,10 +3127,15 @@ impl Model<'_> {
             None
         };
         let expected = x.len() - tangent.len();
-        let probes: Vec<Vec<f64>> = tangent
-            .iter()
-            .flat_map(|axis| {
-                [-0.01, 0.01].map(|step| {
+        let steps: Option<Vec<_>> = (tangent.iter())
+            .map(|axis| {
+                let turn = self.max_turn(ramp.base, (x, at_sample), axis)?;
+                self.room(ramp.base, (x, at_sample), axis, 0.01 / turn.max(1.0))
+            })
+            .collect();
+        let probes: Vec<Vec<f64>> = (tangent.iter().zip(steps.ok_or_else(rank_error)?))
+            .flat_map(|(axis, [forward, back])| {
+                [-back, forward].map(|step| {
                     let mut trial = x.to_vec();
                     add_scaled(&mut trial, axis, step);
                     trial
@@ -2639,7 +3156,7 @@ impl Model<'_> {
                     && trial
                         .iter()
                         .zip(self.observed)
-                        .all(|(&v, &observed)| observed || (v + FD != v && v - FD != v));
+                        .all(|(&v, &observed)| observed || Self::resolves(v));
                 let key: Vec<u64> = trial
                     .iter()
                     .enumerate()
@@ -2667,9 +3184,18 @@ impl Model<'_> {
         let ambiguous = || {
             self.error("a neutral direction changes a spring, stop, load, or closure; prescribe the driver or add a restoring load path", "E0843")
         };
-        for step in [-0.1, -0.01, 0.01, 0.1] {
+        // Check the input scale too: a faster observed shaft can mask
+        // changes of work on a slower one at the follower's probe scale.
+        let rate = self.max_turn(ramp.base, (x, base), mode);
+        let rate = rate.ok_or_else(ambiguous)?.max(1.0);
+        let steps = [-0.1, -0.01, 0.01, 0.1];
+        let input = steps.into_iter().filter(|_| rate > 1.0);
+        for step in steps.map(|s| s / rate).into_iter().chain(input) {
+            let [forward, back] = self
+                .room(ramp.base, (x, base), mode, step.abs())
+                .ok_or_else(ambiguous)?;
             let mut q = x.to_vec();
-            add_scaled(&mut q, mode, step);
+            add_scaled(&mut q, mode, if step > 0. { forward } else { -back });
             let trial = self
                 .sample_near(ramp.base, &q, (x, base))
                 .ok_or_else(ambiguous)?;
@@ -2697,7 +3223,7 @@ impl Model<'_> {
                     .zip(&self.loads)
                     .any(|((a, b), l)| {
                         let motion = sub(b.trans, a.trans);
-                        let turn = angular_derivative(*b, *a).map(|v| 2.0 * FD * v);
+                        let turn = angular_derivative(*b, *a, FD).map(|v| 2.0 * FD * v);
                         dot(&motion, &l.spec.force).abs() > 1e-8
                             || dot(&turn, &l.spec.couple).abs() > 1e-8
                     });
@@ -2706,6 +3232,122 @@ impl Model<'_> {
             }
         }
         Ok(())
+    }
+
+    /// In mm per mm of the independent rail. Each translation by itself is affine.
+    fn coupled_axial_bounds(
+        &self,
+        ramp: &Ramp<'_>,
+        x: &[f64],
+        sample: &Sample,
+        touching: &[bool],
+        i: usize,
+        unique: bool,
+    ) -> Option<ReactionBounds> {
+        if self.walk.carried_by()[0] {
+            return None;
+        }
+        let point = Interval::point;
+        let symmetric = |r: f64| Interval { lo: -r, hi: r };
+        let mut q = self.expand(ramp.base, x)?;
+        let drive = self.walk.motion(0)?;
+        let radius = 32. * GAP_TOL;
+        let mut rates = BTreeMap::from([(
+            drive,
+            (point(*drive.get(&q)?) + symmetric(radius), point(1.)),
+        )]);
+        for c in self
+            .design
+            .couples
+            .iter()
+            .filter(|c| self.needed_at(sample).contains(&c.follower))
+        {
+            let Some(&(range, rate)) = rates.get(&c.leader) else {
+                continue;
+            };
+            let b = c.law.bounds(range.lo, range.hi)?;
+            let at = *c.leader.get(&q)?;
+            let slope = b
+                .slope
+                .hull(point(c.law.derivative(at, true)?.0))
+                .hull(point(c.law.derivative(at, false)?.0));
+            rates.insert(c.follower, (b.value, rate * slope));
+        }
+        let mut gaps = vec![point(0.); sample.gaps.len()];
+        let mut lengths = vec![point(0.); sample.lengths.len()];
+        let mut work = point(0.);
+        let scale = |s: &Sample| {
+            s.placements
+                .iter()
+                .flatten()
+                .chain(s.stops.iter().flatten())
+                .chain(&s.loads)
+                .map(|f| inf_norm(&f.trans))
+                .chain(s.lengths.iter().map(|g| g.length.abs()))
+                .fold(1., f64::max)
+        };
+        for m in std::iter::once(&drive).chain(
+            self.walk
+                .followers
+                .iter()
+                .filter(|m| self.needed_at(sample).contains(m)),
+        ) {
+            if m.component != 0
+                || !matches!(
+                    self.design.mech_joints.get(m.joint)?.kind,
+                    MechKind::Rail | MechKind::Slide
+                )
+            {
+                return None;
+            }
+            let rate = rates.get(m)?.1;
+            let v = *m.get(&q)?;
+            *m.get_mut(&mut q)? = v + 1.;
+            let moved = self.geometry(&q, x)?;
+            *m.get_mut(&mut q)? = v;
+            let error = 128. * f64::EPSILON * scale(sample).max(scale(&moved)).max(v.abs());
+            if error >= 1e-7 || !rate.finite() {
+                return None;
+            }
+            let change = |delta| (point(delta) + symmetric(error)) * rate;
+            for ((g, a), b) in gaps.iter_mut().zip(&sample.gaps).zip(&moved.gaps) {
+                *g = *g + change(b - a);
+            }
+            for ((l, a), b) in lengths.iter_mut().zip(&sample.lengths).zip(&moved.lengths) {
+                *l = *l + change(b.length - a.length);
+            }
+            for ((load, a), b) in self.loads.iter().zip(&sample.loads).zip(&moved.loads) {
+                for (d, force) in sub(b.trans, a.trans).into_iter().zip(load.spec.force) {
+                    work = work + change(d) * point(force);
+                }
+            }
+        }
+        let slope = *gaps.get(i)?;
+        if !slope.finite()
+            || gaps
+                .iter()
+                .zip(touching)
+                .any(|(&s, &on)| on && (s * slope).lo <= 0.)
+        {
+            return None;
+        }
+        let dq = symmetric(GAP_TOL + sample.gaps.get(i)?.abs()) / slope;
+        if !dq.finite() || dq.abs_max() >= radius {
+            return None;
+        }
+        for ((s, at), rate) in self.springs.iter().zip(&sample.lengths).zip(lengths) {
+            let SpringKind::Compression(coil) = s.kind else {
+                return None;
+            };
+            let length = point(at.length) + dq * rate;
+            let force = |l| point(coil.force(l).max(0.));
+            work = work + rate * force(length.lo).hull(force(length.hi));
+        }
+        let reaction = -work / slope;
+        reaction.finite().then_some(ReactionBounds {
+            lower: if unique { reaction.lo.max(0.) } else { 0. },
+            upper: Some(reaction.hi.max(0.)),
+        })
     }
 
     /// The one-coordinate prismatic case is affine in the placements and
@@ -2732,6 +3374,9 @@ impl Model<'_> {
                 .is_some_and(|j| matches!(j.kind, MechKind::Rail | MechKind::Slide))
         {
             return None;
+        }
+        if self.walk.geared() {
+            return self.coupled_axial_bounds(ramp, x, sample, touching, i, unique);
         }
         let sample_at = |travel| {
             let mut probe = vec![0.0; x.len()];
@@ -2838,6 +3483,104 @@ mod tests {
         let design = report.design.unwrap();
         let graph = build_graph_for(&design, report.emits[0].shape.unwrap());
         (design, graph)
+    }
+
+    fn tenfold(stages: u32, at: &str, load: &str) -> String {
+        let mut source = String::from(
+            "struct Seat { d: Length }
+             fn main() {
+                process fdm;
+                let frame = box(500mm, 20mm, 5mm);",
+        );
+        for i in 0..=stages {
+            let x = 110.1 * f64::from(i);
+            source +=
+                &format!("let pin{i} = move(cylinder(4mm, 45mm, datum_z()), {x}mm, 0mm, 0mm);");
+            if i > 0 {
+                let z = 6 * (i - 1);
+                source += &format!(
+                    "let small{i} = move(rotate(spur_gear(1mm, 20, 20deg, 6mm), 0,0,1,9deg), {x}mm,0mm,{z}mm);"
+                );
+            }
+            if i < stages {
+                let z = 6 * i;
+                source += &format!(
+                    "let big{i} = move(spur_gear(1mm, 200, 20deg, 6mm), {x}mm,0mm,{z}mm);"
+                );
+            }
+            let wheel = match i {
+                0 => "big0".into(),
+                n if n == stages => format!("small{i}"),
+                _ => format!("fuse(small{i},big{i})"),
+            };
+            let at = if i == 0 { at } else { "" };
+            source += &format!(
+                "let wheel{i} = {wheel};
+                 pivot(provide(frame.p{i}, Seat {{ d: 4mm }}, pin{i}),
+                       provide(wheel{i}.bore, Seat {{ d: 4.6mm }}, pin{i}){at});"
+            );
+            if i > 0 {
+                source += &format!("gear_drive(big{}, small{i});", i - 1);
+            }
+        }
+        let wheels = (0..=stages)
+            .map(|i| format!(",wheel{i}"))
+            .collect::<String>();
+        format!("{source}{load} emit assembly(frame{wheels}); }}")
+    }
+
+    #[test]
+    fn unloaded_speedup_preserves_input_stiffness() {
+        // U = -Fx * 10 cos(q). U''(0) = 10 Fx N·mm/rad, independently of
+        // how many unloaded gears spin downstream.
+        for stages in [6, 5, 4, 7, 8] {
+            for sign in [-1, 1] {
+                let load = format!(
+                    "load(provide(wheel0.tip, Seat {{ d: 1mm }},
+                    move(pin0,10mm,0mm,0mm)), ({sign}N,0N,0N));"
+                );
+                let report = crate::pipeline::compile(&tenfold(stages, ", -1deg, 1deg", &load));
+                if sign < 0 {
+                    assert!(
+                        report
+                            .diagnostics
+                            .iter()
+                            .any(|d| d.code.as_deref() == Some("E0843")
+                                && d.message.contains("negative second variation")),
+                        "10^{stages} unstable: {:?}",
+                        report.diagnostics
+                    );
+                } else {
+                    assert!(
+                        report.accepted(),
+                        "10^{stages} stable: {:?}",
+                        report.diagnostics
+                    );
+                    let design = report.design.expect("design");
+                    let graph = assembly::build_graph(&design);
+                    let eq = solve(&design, &graph, &[]).expect("settled").expect("load");
+                    assert_eq!(eq.stability, Stability::StrictMinimum, "10^{stages}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn four_tenfold_stages_carry_ten_thousand_times_the_torque() {
+        let source = tenfold(
+            4,
+            ", -1deg, 1deg, 0deg",
+            "load(provide(wheel4.tip, Seat { d: 1mm }, pin4),
+                  (0N,0N,0N), (0N*1mm,0N*1mm,-1N*1mm));",
+        );
+        let report = crate::pipeline::compile(&source);
+        assert!(report.accepted(), "{:?}", report.diagnostics);
+        let design = report.design.expect("design");
+        let graph = assembly::build_graph(&design);
+        // (-200/20)^4 times 1 N·mm, whatever the step: the last shaft is moved by itself.
+        let eq = solve(&design, &graph, &[]).expect("settled").expect("load");
+        let torque = eq.drivers[0].effort.value().expect("unique");
+        assert!((torque - 10_000.0).abs() < 0.001, "{torque}");
     }
 
     /// The settle's every number, `-0` included.

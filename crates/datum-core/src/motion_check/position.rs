@@ -10,7 +10,11 @@ const NAMED: usize = 4;
 
 /// Whether nothing of `design` moves: no joint has a range, and no gears make a train of free ones.
 fn stands(design: &Design) -> bool {
-    design.gear_drives.is_empty() && design.mech_joints.iter().all(|j| j.range.is_none())
+    design.gear_drives.is_empty()
+        && design
+            .mech_joints
+            .iter()
+            .all(|j| j.coordinates().all(|c| c.range.is_none()))
 }
 
 /// The emitted assemblies `roots` (each once) that move, with the drives of each: joints with a range, and the
@@ -44,11 +48,10 @@ fn moving<'d>(
 }
 
 fn named(design: &Design, joints: &[usize], say: impl Fn(usize) -> String) -> String {
-    let form = |j: usize| design.mech_joints[j].kind.form();
     let mut out: Vec<String> = joints
         .iter()
         .take(NAMED)
-        .map(|&j| format!("{} #{j} {}", form(j), say(j)))
+        .map(|&j| format!("{} {}", design.motion_name(j), say(j)))
         .collect();
     if joints.len() > NAMED {
         out.push(format!("{} more", joints.len() - NAMED));
@@ -76,7 +79,7 @@ pub fn say_where_measured(
             let (solved, _) = crate::assembly::walk_with(&scoped, &graph, &base.coords);
             let at = crate::mechanism::joint_values(&scoped, &graph, &solved);
             let text = named(&scoped, &drives, |j| {
-                match at.get(j).and_then(|v| v.as_ref()?.first().copied()) {
+                match scoped.motion_ref(j).value(&at) {
                     Some(v) => format!(
                         "at {}",
                         Shown::of(&scoped, j).text(drives::counted(&scoped, j, v))
@@ -132,7 +135,7 @@ pub fn motions_text(
     (!all.is_empty()).then(|| {
         named(design, &all, |j| {
             let shown = Shown::of(design, j);
-            match design.mech_joints[j].range {
+            match design.motion_coordinate(j).range {
                 Some((lo, hi)) => format!("from {} to {}", shown.text(lo), shown.text(hi)),
                 None => "all the way round".into(),
             }

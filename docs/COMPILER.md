@@ -16,6 +16,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     units.rs types.rs        dimensions (f64 + exponent-vector Dimension, unit suffixes) and the type lattice
     typeck.rs                dimensioned type checker (typeck/text.rs: what `label` prints, what a `Text` is not)
     ir.rs eval.rs            fuel-limited evaluator → normalized design IR
+    eval/curve.rs            owned expressions over one input, with value and slope bounds in canonical units
     eval/segments.rs         `segment_path` (`path_line` / `path_turn` / `path_bend`, optional clothoid transitions) kept as authored in `Path::Segments` (E0528)
     eval/params.rs           the parameters of the exported function in a parametric run: free, or derived by a default formula
     eval/call_texts.rs       the texts the calls of a function pass, by value (which emits differ in more than numbers)
@@ -128,6 +129,7 @@ crates/datum-core/    library: the whole compiler (no OCCT dependency)
     calibration.rs           printer calibration (LANGUAGE.md §11.4): named printers (`Printers`, the default one's precedence `choose_default`), each a measured thread fit per size / piece / print orientation, the `datum-printer.toml` file (E0711), recording a coupon's result; the evaluator applies it to thread calls without a clearance, per part by its `fdm { printer: … }` (eval.rs `eval_printer_setting` E0713, `settle_thread_orientations`: E0712, E0714, W0711–W0713)
     calibration/coupon.rs    the marked thread test coupon as datum source (`datum calibrate coupon`), its machine-readable ladder lines and a best pair read by its marks (`fit_from_marks`)
     calibration/discover.rs  the only I/O: the nearest `datum-printer.toml` walking up from a design (to the repo root), the default printer from `--printer` / datum.toml `[printer] default` / the only printer (E0713), diagnostics with their own source map
+    joint_table.rs           ordered joint motions in the mate frame, intended and incidental freedom, retention claims, inverse coordinates and closure rows for the mechanism solver, position checks and drag
     mechanism.rs             pivot / slide / rail / `rail_along` / rest joint coordinates, the loop solver (LM), closure residuals, the check / retention views, turn envelopes / cores, thread zones; a `rack_drive`'s checks on each deliverable's pose (E0526, E0527)
     position.rs              where the members of a linkage are between two solved positions of its drive: a proof, its argument is in the file's head; position/number.rs: numbers with a radius that change along a way; position/chain.rs: the joints of all loops as chains of motions; position/proof.rs: one piece of the way; position/measure.rs: distance, angle and travel of two places over it; position/holds.rs: what the connectors that are no joints hold by themselves, and what they leave open; position/judge.rs: `point_distance`, `frame_angle` and `backtrack` judged in each emitted assembly, for `check`, `verify`, `assembly` and before every write; the words themselves: typeck/position.rs, eval/position.rs
     mechanism/gears.rs       how a train of gears turns: an equation in whole numbers for each pair and each rack, solved (`Coupling`: which pivot follows which), E0529; the way that the ranges leave each pair (`ways`), the pivots that nothing bounds (`frees`)
@@ -255,6 +257,25 @@ crates/datum-param/   parametric export to other CAD programs (no OCCT; depends 
 examples/             example programs (single-file + directory modules)
 artifacts/            built STL + STEP outputs committed for reference
 ```
+
+### Numeric curves
+
+`curve::Curve::compile` runs the numeric subset of a checked function with a symbolic
+input. Each branch interns equal expressions using the identities and point operations
+of `param::Node`. A bare scalar input has the evaluator’s `Count` equality tolerance. Curves also retain `hypot` and `atan2`. A comparison with
+a constant cuts the input range. One-sided interval bounds check each join, including the value on its closed side.
+`Curve::bounds` returns the hull of the values and signed slopes for the active pieces.
+For any two inputs in the interval, multiply the signed slope bounds by the positive
+input separation and add `±join_error`. This includes the accumulated residuals at
+joins and rounding at both points, propagated through the operations.
+
+Interval operations round outwards. Reusing an input can widen an enclosure because
+different occurrences can take different values in the interval calculation. For
+example, multiplying `x` by `1 - x` on [0, 1] can enclose [0, 1] despite a true
+maximum of 0.25. Identical operands in a subtraction cancel exactly. Subdivision
+tightens the enclosure, and only attained values can disprove a downstream table's
+coverage. If coverage cannot be established within the sweep budget the result
+is INDETERMINATE.
 
 ## Build / test / lint
 

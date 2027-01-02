@@ -63,6 +63,13 @@ impl Group<'_> {
             .collect();
         let mut out = first.plain(map);
         for (d, words) in again {
+            if d.span == first.span
+                && d.message != first.message
+                && d.code.as_deref().is_some_and(|code| code.starts_with('D'))
+            {
+                out += &d.plain(map);
+                continue;
+            }
             out += &d.plain_again(map, &excerpt(words, &varies), &labels);
         }
         out
@@ -233,6 +240,25 @@ mod tests {
 
     fn warning(line: usize, message: &str) -> Diagnostic {
         Diagnostic::warning(message, ring(line)).with_code("W0001")
+    }
+
+    #[test]
+    fn distinct_measurements_of_one_obligation_are_reported_in_full() {
+        let measured = |force| {
+            Diagnostic::note(
+                format!("measured spring force {force}N satisfies required >= 5N"),
+                ring(1),
+            )
+            .with_code("D0003")
+        };
+        let poses = [measured(10), measured(20)];
+        assert_eq!(
+            shown(&poses),
+            poses
+                .iter()
+                .map(|d| shown(std::slice::from_ref(d)))
+                .collect::<String>()
+        );
     }
 
     #[test]

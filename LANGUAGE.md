@@ -277,6 +277,8 @@ type := Ident                              ; a named type
 | ForceLoad | `ForceLoad` | `force(region, (Fx, Fy, Fz))` — a FEM load (§9.2) |
 | LoadCase | `LoadCase` | `load_case(part, fixtures, forces [, mesh_size])` (§9.2) |
 | JointModel | `JointModel` | `contact()` / `contact(friction)` / `tied()` — how an assembly load case's touching faces behave (§9.2) |
+| Joint reference | `JointRef` | a mechanism joint made by a call in §9.5 |
+| Motion reference | `MotionRef` | one named motion of a `JointRef` (§9.5) |
 | Joint | `Joint` | `ball_joint(…)` / `hinge_joint(…)` — a retained-joint spec; fields `ball`/`socket` or `pin`/`barrel` (`Solid`) and `mover_top`/`receiver_bottom`/`receiver_width` (`Length`) (§9.3) |
 | Spring, SpringGuide, SpringSite | `Spring`, `SpringGuide`, `SpringSite` | spring specification, optional rod/bore guide, and installed application ([§9.6](#96-springs)) |
 | SpringStrip | `SpringStrip` | stock properties for formed disc and wave springs ([§9.6](#96-springs)) |
@@ -299,7 +301,12 @@ annotations** — they only arise from expressions (a `.face_*`/`.edge_*` access
 `fn cross_section() -> Profile` or `fn bend() -> Path`.
 
 Tuple types require **≥ 2** elements; `(T)` is not a tuple type. List elements may nest:
-`[[Count]]`. There are no generics, function types, optional/nullable types, or map types.
+`[[Count]]`. There are no generics, optional/nullable types, or map types.
+
+A function name can stand alone only as a direct argument to a builtin whose parameter
+expects a function. Only the third argument of `couple` (§9.5) accepts one. For example, `sin(lift)`
+expects an `Angle` and reports a function. You cannot write a function type, bind a function
+to a variable, store it in a list or struct, or call through a variable.
 
 ### 2.2 Assignability (`Type::assignable_to`)
 
@@ -407,7 +414,13 @@ imported `pub` names with `::`. `import` binds nothing exportable (always privat
 
 **Bundled module.** `import "std/links";` gives the alias `links`. The program includes
 `std/links.datum` as source. Its `links::hinge_pin(axle, hub, lo, hi)` calls `pivot` with
-two located `Face` interfaces and two `Angle` limits. Errors in the helper point into
+two located `Face` interfaces and two `Angle` limits. Its
+`links::pin_slot(slot: Face, pin: Face, lo: Length, hi: Length)` uses `link` to hold
+across the slot (Y) only. X travels between the limits, Z and all turns are free.
+See [the scissor lift](examples/scissor_lift.datum).
+`links::leadscrew(shaft: JointRef, nut: JointRef, lead: Length)` couples a shaft to
+a sliding nut by `lead / 360deg`. Each joint must have one motion.
+Errors in a helper point into
 `std/links.datum`. If the importing directory has its own `std` entry, the ordinary
 project import wins, including errors for a missing `links` module or a sandbox escape.
 Only the exact spelling `"std/links"` selects the bundled module.
@@ -2026,6 +2039,7 @@ holds); see the tag catalog in §8.3.
     -> Solid` — a toothed rack along the path that meshes with `spur_gear(module, teeth,
     pressure_angle, width)` (the same ISO 53 basic rack: addendum `module`, dedendum `1.25 ·
     module`, tooth thickness `π · module / 2` on the pitch line, flanks at the pressure angle,
+    rounded roots of radius `0.38 · module` at 20°,
     no backlash unless `backlash` is given: every gap that much wider at the pitch line, the teeth as much thinner, centred on their stations — `0` … `π · module / 4`, else `E0523`; `rack_drive`'s phase check allows it). Its PITCH LINE is the line of the frame-fixed point `(x, y, z)` (`z`, default
     `0`, along the frame's tangent: a pinion carried `z` ahead of the carriage's reference
     station; its band is then the profile-plane band swept `z` further along — exact on a
@@ -2044,8 +2058,10 @@ holds); see the tag catalog in §8.3.
     so no face is coplanar; a rack all round a loop that closes within 0.001 mm is one ring, its
     first and last gap the same; one that closes with more room keeps its band's two ends in that
     gap, and each end gap cuts its own side of it). Fuse the band into a wall it sits in. Not along an `arc_path` or
-    `helix_path` (`E0520`); a bad module, pressure angle (`0° … 32.1°`), width, direction or
-    backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
+    `helix_path` (`E0520`). The gap at the root must be positive, so
+    `1.25 · module · tan(pressure_angle) < π · module / 4 + backlash / 2`. Without backlash
+    the upper limit is 32.14°. Where the basic rack has no room for a round, the corner
+    stays sharp. A bad module, pressure angle, width, direction or backing is `E0523`; a curve too tight for the tooth form — two gaps leaving less than
     `0.1 · module` of tooth between them, or the band reaching past a bend's centre — is
     `E0524` naming the `s` where it happens.
 
@@ -2282,27 +2298,39 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     - `datum assembly` does not check the fit of such a cavity.
   - **Time.** Most parts take seconds. The scan took several minutes per direction and could use more than 5 GB of
     memory. The geometry cache keeps the result, with its warning.
-- `spur_gear`/`helical_gear` extrude a real involute tooth profile (ISO 53 full-depth:
-  addendum = module, dedendum = 1.25·module, tip radius = module·(teeth+2)/2). A non-zero helix
-  angle twists the extrusion. Drill the bore with `bore_hole`; the pitch diameter (module·teeth)
-  is what `center_distance`/`mesh` read. `backlash` (default 0) makes every tooth that much thinner, measured along
-  the pitch circle and taken half from each flank; the pitch circle, the tips and the roots stay. Two gears at
-  `center_distance` have the `backlash` of both as play (`rack_along` counts its own the same way). It is `0` …
-  `π · module / 4`, and less where the teeth would end in a point (`E0404` names the most). The teeth of a helical gear
-  turn by at most 440° over its width, one with fewer than 80 teeth by at most `35200° / teeth`: at a helix angle of 45°
-  that is a width of 307 modules (a `ring_gear` half as much; `E0404` names the most).
-- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is an internal gear: a disc of the
-  diameter `outer_d` from `z = 0` to `width` with teeth that point inward, their tips 1 module inside the pitch circle
-  (in a small ring on the base circle, inside which a tooth has no involute flank), their roots 1.25 modules outside.
-  `outer_d` must be more than `module · (teeth + 2.5)`. Use it, and not a `cut` with a `spur_gear`: that leaves no room
-  between the tips of one gear and the roots of the other.
+- `spur_gear` and `helical_gear` have involute flanks and circular tips. With module `m` and
+  tooth count `z`, the pitch radius is `R = m · z / 2`. The tip radius is `R + m` and the root
+  radius is `R − 1.25m`. Drill the bore with `bore_hole`. A spur gear is a straight extrusion.
+  At height `h`, the same section of a helical gear has turned by `h · tan(helix_angle) / R`
+  radians. Its diameter and play are constant over the width.
+  - The root follows the rounded corner of the ISO 53 rack as it rolls on the pitch circle.
+    Its radius on the rack is `0.38m` at 20°. At other pressure angles the corner is as large as
+    the clearance and the rack tooth space allow, up to `0.38m`. On a small pinion the cutter
+    removes part of the involute. This is **undercut**. At 20° it begins below about 17.1 teeth.
+    The contact ratio uses the remaining involute. The root and involute are fitted separately,
+    with circular arcs at the tips and between the roots. If the rack has no room for
+    a corner radius, the involute must reach the root circle and leave space there.
+  - `backlash` defaults to zero. It takes half its length from each side of a tooth along
+    the pitch circle. It moves the cutting flank sideways and leaves the cutting depth unchanged.
+    At `center_distance`, the nominal play is the sum of both allowances. This also applies
+    to a pinion and a rack on the pitch line. Each allowance can be at most `π · m / 4`,
+    and less where the teeth would end in a point (`E0404`).
+- `ring_gear(module, teeth, pressure_angle, width, outer_d[, helix_angle[, backlash]])` is a disc of
+  diameter `outer_d` from `z = 0` to `width` with inward teeth. Its roots are `1.25m` outside
+  the pitch circle. The root fillet radius is at most `0.10m`, beyond the reach of a planet tip.
+  The tips are shortened to clear the rounded roots of the planets. With pressure angle `a` and
+  straight rack flank ending at depth `d` below pitch, the tip radius is the larger of `R − m`
+  and `hypot(R · cos(a), max(0, R · sin(a) − d / sin(a)))`. For 60 teeth at 20° this puts
+  the tips about `0.8701m` inside the pitch circle.
+  `outer_d` must exceed `module · (teeth + 2.5)` by at least 0.002 mm to leave a wall.
+  Cutting a `spur_gear` out of a disc leaves too little room for a planet's tips.
   - A **space** of the ring is on its `+X`, where a `spur_gear` has a tooth: `move(spur_gear(…), center_distance(ring,
     planet), 0mm, 0mm)` stands in the ring's teeth without being turned. `center_distance` is the difference of the pitch
     radii here. `connect` puts a gear inside its ring the same way, and a sun that meshes with that gear on the ring's
     axis (name the ring first).
   - A helical planet has the **same** `helix_angle` as its ring (two outer gears: the opposite one).
-  - The gear in it needs fewer teeth than the ring, at a pressure angle of 20° about 8 fewer, or their tips meet beside
-    the mesh.
+  - A planet needs fewer teeth than the ring. With too little difference, tips can still
+    meet end on away from the line of centres. Check the finished pair with `datum assembly`.
 - `worm(module, starts, pressure_angle, length, lead_angle[, backlash])` is the screw of a worm drive, from `z = 0` to
   `length` on `+Z`, with 1 to 12 threads (`starts`). Its wheel is
   `helical_gear(module, teeth, pressure_angle, width, lead_angle[, backlash])`: **the same numbers in both**, the lead angle of
@@ -2351,8 +2379,8 @@ foreign part's size (it is a fact of the file). They reuse the existing chamfer 
     across its axis. Fuse a hub to it and `cut` its bore with a cylinder:
     `bore_hole` is for gears that stand on `z = 0` (`E0465`).
   - `backlash` makes every tooth that much thinner along the pitch circle of the large end, half of it on each flank.
-  - The teeth are spherical involutes in 14 flats a flank. Every flat lies in a plane through the origin, its corners on
-    the exact curve and the rest inside the tooth, so flats never dig in.
+  - The flanks follow spherical involutes. A straight line through the apex connects corresponding
+    points of the small and large sections. The roots have a simple radial extension below the base cone.
   - Use `gear_drive(a, b)` (§9.5) on two `bevel_gear`s, each on a pivot. See
     [the differential](examples/bevel_differential.datum) for four pairs sharing a carrier.
   - `connect`, `center_distance` and `rack_drive` refuse a bevel gear: turn it into its place. The first one here stands on the
@@ -2722,12 +2750,9 @@ See `examples/text_label.datum`.
 
 ## 9. Contracts and connectors
 
-Reserved callee names, parsed as ordinary calls; **positional args only**; all return `Unit`
-(so they are written as statements) except `provide`, which returns the interface it registers
-(`let seat = provide(...);`, §9.5) and may still be written as a statement.
-
-Every call of a builder function makes a new shape: bind a feature once with `let` and use that name
-both where it is cut or fused into its part and in the connector (else `E0368` / `W0368`).
+Use positional arguments. All calls work as statements. `provide` returns the interface.
+Mechanism joints return a `JointRef` (§9.5). Each builder call makes a new shape.
+Bind a feature once for both the solid and connector (`E0368` / `W0368`).
 
 | Form | Arity | Argument types | Notes |
 |---|---|---|---|
@@ -2745,13 +2770,14 @@ both where it is cut or fused into its part and in the connector (else `E0368` /
 | `nest(pocket, part)` | 2 | `Face`, `Face` (both **located**) | a FORM-FIT NEST: the part sits in its pocket, located in-plane and in tilt, NOT fastened — its lift-out and spin must be PROVEN retained by geometry (else `E0366`) |
 | `panel_mount(hole, part)` / `panel_mount(hole, part, nut)` | 2–3 | `Face`, `Face` (both **located**), optional nut: `StandardPart` (`hex_nut(M…)`) or `Solid` | a bought part seated on its flange through a panel hole and clamped by its OWN panel nut — removes all 6 DOF; the optional 3rd argument MODELS that nut |
 | `screw(hole, thread [, turning(…)])` | 2–3 | `Solid`, `Solid` (the PLACED `printed_thread_hole` cutter and `printed_thread`, either order), optional `Turning` | a PRINTED screw in a printed thread: the builder frames coincide (seated); removes all 6 DOF; pass the same variables that were `cut` and `fuse`d, a second call of their function makes other solids; the optional `turning(hole)` / `turning(hole, thread)` names the part that turns (§9.5) |
-| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | `Face`, `Face` (both **located**), `Angle`s | the hub's part turns about the axle's `+Z`: `pivot(provide(base.pin, Fit { d: 8mm }, m), provide(arm.bore, Fit { d: 8.6mm }, m), -90deg, 90deg);` (§9.5) |
-| `slide(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
-| `rail(guide, carriage, lo, hi [, at])` | 4–5 | `Face`, `Face` (both **located**), `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
-| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), `Face` (**located**), `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
+| `pivot(axle, hub [, lo, hi [, at]])` | 2, 4, 5 | two located `Face` or placed `Solid` operands, `Angle`s | turn about `+Z`: `pivot(provide(base.pin, Fit {d: 8mm}, m), provide(arm.bore, Fit {d: 8.6mm}, m), -90deg, 90deg);` (§9.5) |
+| `slide(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the `+Z` of a ROUND guide: `slide(provide(base.rod, Fit { d: 8mm }, m), provide(sled.bore, Fit { d: 8.6mm }, m), 0mm, 25mm);` (§9.5) |
+| `rail(guide, carriage, lo, hi [, at])` | 4–5 | two located `Face` or placed `Solid` operands, `Length`s | the carriage travels along the guide's `+Z` and cannot turn: `rail(provide(base.bar, Fit { d: 12mm }, m), provide(sled.bore, Fit { d: 12.6mm }, m), 0mm, 33mm);` (§9.5) |
+| `rail_along(track, carriage, path, lo, hi [, at])` | 5–6 | `Solid` (the solid the path is drawn in), located `Face` or placed `Solid`, `Path`, `Length`s (arc lengths) | a KEYED carriage that travels ALONG A PATH: its frame is the path frame at the arc length `s ∈ [lo, hi]` — climbing and turning with it; the groove must hold it across the path and a stop at BOTH open ends (§9.5) |
 | `rack_drive(rack, pinion)` | 2 | `Solid`, `Solid` (one `rack_along` / one `spur_gear`) | the travel along the rack ROLLS the pinion on it; it holds nothing (§9.5) |
+| `couple(leader, follower, law)` | 3 | `MotionRef`, `MotionRef`, ratio, list of pairs or function name | one follows the other, it holds nothing (§9.5) |
 | `gear_drive(a, b)` | 2 | `Solid`, `Solid` | gears in mesh turn each other; it holds nothing (§9.5) |
-| `rest(support, part)` | 2 | `Face`, `Face` (both **located**) | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
+| `rest(support, part)` | 2 | two located `Face` or placed `Solid` operands | SET DOWN, held by gravity: no sinking, no tilt; in-plane free (§9.5) |
 | `attach(part, reference)` | 2 | `Face`, `Face` (both **located**; the second on a `reference(…)` solid) | environment / space-claim geometry fixed to a part (a plug's room, a placeholder) — rigid, never mounted (§9.5) |
 | `place(x)` | 1 | `Part`: a bought member of the assembly (`reference(…)`, an import), or a group of them | the machine stands in `x`: it is put together outside, and what goes in after the first bolt into `x` has to pass it (§9.5); joins nothing |
 | `spring(a, b, coil [, guide])` | 3–4 | `Face`, `Face`, `Spring`, optional `SpringGuide` | installs a spring between two located interfaces and returns its `SpringSite`; it pushes and holds nothing: both parts need connectors of their own (§9.6) |
@@ -4019,7 +4045,17 @@ slack end of its travel — and `datum assembly` (and every write) proves exactl
    carved by the snap's certified region, the mover's other joint partner left out: that joint
    tilts as the end is lifted) — blocked = `E0767`.
 
-The insertion-order search orders the rest of the assembly (the structure) and puts the
+With `steps:` (§9.5), give the whole chain as **one list**, in the order of the links in
+`ride`. Append any lock collars and parts carried by the links to that list. Put the track
+in first. For example, with `let links = [a0, b1, a2, b3, a4, b5, a6, b7];` write
+`assembly(track, steps: [post, links, cover])`. The open chain enters and closes past
+the post and the fastenings already in place. The cover must then pass the finished
+chain. The full operating circulation still includes the cover.
+The track, physical tensioner, wheels and their seats must be in before the chain.
+An accessory fitted to a wheel later is absent during threading. A link can receive
+its load after the open chain is snapped together if the load clears the other links.
+
+Without a stated order the search orders the rest of the assembly (the structure) and puts the
 chain in LAST. A part pressed into SEVERAL snap joints at once elsewhere (a plate with two
 balls onto two sockets) still has their insertion forces summed against the smallest
 `max_insert`.
@@ -4069,7 +4105,15 @@ thread begins to mesh. A keyed part turns into its seat after the straight push.
 An entry without `way` uses its straight joint directions. A nested assembly is built separately
 on the bench before it moves in as one body, including its bought parts and internal fastenings.
 A later step has to clear all of these. Other bolts and washers go in when their parts are in
-place, later if necessary for clearance. Springs and chains still require an unstated order.
+place, later if necessary for clearance. Give each spring site just before the part that
+closes it, as in `assembly(base, steps: [stand, left, right, lid, keeper, clamp])`.
+Here `left` and `right` are the results of two calls to `spring` (§9.6).
+They share one lid and one release after the last fastening that takes their load.
+For a ride, put its list of links directly in `steps:` as one entry (§9.4).
+Spreading it with `..` would ask for separate link insertions.
+Put the chain in the outer order. Datum cannot yet certify moving a bench group
+with an installed chain or a loaded spring. For a spring between groups, give
+the closing part a separate step so its loading stroke can be checked (`E0616`).
 A failure of this order leaves other orders possible. See [the example](examples/stated_steps.datum).
 
 
@@ -4078,6 +4122,106 @@ A MACHINE is written as parts in their own frames joined by connectors and compo
 someone thought to write down). `datum assembly` then places every part, proves it held, proves
 the mechanism moves, proves it can be mounted and writes the mounting instructions; `datum export`
 writes one global STEP per emitted assembly and one print file per distinct part.
+
+**`couple(leader, follower, law)`** makes one motion follow another. A joint with
+a single motion stands for it. Of a joint with several, select one field.
+Both coordinates start at zero in the drawn pose. Use a ratio in follower units per
+leader unit, as in `couple(turn, travel, 8mm / 360deg);` for a leadscrew. Two lengths
+or two angles take a scalar such as `-0.8`. A rail driving a pivot takes an angle per
+length. Use a table for straight segments, or a continuous function for exact motion,
+as in `couple(cam, lifter, lift);` with
+`fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`.
+Set the pose on the leader. The motion is **ASSUMED**. The parts still have to be
+held, clear one another and stay in range. A requirement measured over it inherits
+the assumption. `--proven` refuses the file before writing.
+See [the cam follower](examples/cam_follower.datum).
+
+```datum
+couple(cam.turn_z, lifter.slide_z,
+       [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);
+```
+
+Use a function name for a continuous law you know exactly. The compiler evaluates
+the function at the leader position in every pose. Its first argument has the
+leader's unit. Further parameters need defaults, which can read earlier parameters.
+For example, `fn lift(a: Angle, k: Length = 10mm) -> Length` uses the default lift
+scale when passed to `couple`. The result has the follower's unit. Its value at zero must
+be within 1e-6 mm or radians of zero. Imported functions such as `cams::lift` work too.
+
+```datum
+fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }
+// Inside the assembly function
+couple(cam.turn_z, lifter.slide_z, lift);
+```
+
+A follower's range limits its motion. A follower may drive other motions, but
+cannot have an `at` or a second driver. The two motions belong to one assembly.
+A pinion can pull a rail that leads a couple. Its table covers the travel the
+pinion actually gives the rail. In the other direction, a couple may turn an
+independent pinion that pulls one or more racks. A couple may also drive a free
+input of a gear train. For a gear pair, leave the other shaft free to follow.
+A planetary train with two independent inputs can couple one to the other.
+A rail tied by a rack cannot also be a prescribed follower. Cycles through a train are errors.
+
+A branch boundary or table corner is a sweep boundary even through other tables,
+gears and racks. The travel bound counts repeated reversals, including on a curved track. A sweep whose travel cannot be bounded is INDETERMINATE.
+This includes a pinion driven by a rack whose travel through a linkage loop is unknown.
+An unswept leader needs a range. This includes a single selected motion on a
+`rest`. Without a sweep its travel is INDETERMINATE. A pivot keeps its whole
+turns through a closed loop, both as leader and as follower. For example, 270°
+of a leadscrew with 8 mm pitch advances 6 mm. When the geometry sample budget
+runs out, a table peak past a follower limit still fails. Intervals whose
+corner positions cannot be resolved by subdivision remain INDETERMINATE.
+
+For gears that already turn each other, omit the couple even if the ratio agrees.
+Ratios, tables and functions transmit effort by virtual work. Multiply the load
+by the signed slope at each stage. A 100 N opposing load on the lift above needs
+1 N·m at 90° and no drive torque at zero. Following the lift with a table of slope 2
+and a ratio of −½ reverses that torque to −1 N·m. Within 1e-6 mm or rad of a table knot the force has one
+value from each side, and a requirement must hold for both. A nearby change
+of slope takes precedence over a table endpoint. At a free table
+corner the energy must rise in every free direction, including combined motions.
+One slope between the two sides of each corner must balance all the free coordinates together. At a corner of a function
+statics refuses (`E0841`) if a load or constraint needs the slope. A load doing no work along a follower’s motion, such as a sideways force on
+a vertical rail, needs no slope through that law.
+Gears and racks before or after the couple pass the load on in the same way: 100 N on a
+nut of 8 mm per turn needs 0.127 N·m on its screw, and 0.0637 N·m on a shaft that turns
+twice as fast and drives the screw through a `gear_drive`. Friction and self-locking do
+not count. Statics needs both motions of a couple in the placement tree: one that closes
+a linkage loop gives `E0841`.
+
+Use arithmetic, `sin`, `cos`, `tan`, `asin`, `acos`, `atan2`, `hypot`, `sqrt`,
+`min` and `max`. Helpers, local variables and fixed-size loops are allowed.
+An input-dependent `if` must compare the input with a constant. Branches must meet
+within 1e-9 in the follower's units. A jump, including a full turn at the cut of
+`atan2`, is an error (`E0666`). Keep intermediate magnitudes within 1e9 in mm,
+radians or bare numbers (`E0665`). For a dwell use a constant branch.
+Dragging the follower stays on the current stretch of one slope sign.
+At a corner the drag follows the side that moves the follower toward the pull.
+At zero slope a unique monotone branch can still move by bisection. At an
+ambiguous reversal the follower stays put.
+
+The sweep bounds motion by the interval slope and allows for rounding and any
+join residual. It halves uncertain intervals within its budget. If that still
+cannot establish clearance, the result is INDETERMINATE. After finding a hit
+the sweep checks earlier intervals. “At the latest at” identifies a measured
+collision when an earlier hit cannot be ruled out. Use a table for measured
+positions or when you want straight segments between known points.
+
+Give at least two points with strictly increasing first coordinates. Cover the whole
+travel including zero. A downstream table is rejected for insufficient coverage
+only when an attained input exceeds an endpoint by more than 1e-6 mm or radians.
+If subdivision cannot establish coverage the sweep stays INDETERMINATE.
+The interpolated position at zero must be within 0.000001 mm
+or radians of zero. At an endpoint, a rounding difference within the range
+tolerance (0.000001 mm or radians) takes the endpoint value. Between points
+the motion is linear, so the lifter above rests
+from 90° to 180°. Each change of slope is a corner, even in a table sampled from a
+smooth formula. For example, sample a cosine lift at whole degrees including 360°.
+
+```datum
+couple(cam, lifter, [(i * 1deg, 6mm * (1 - cos(i * 1deg))) for i in 0..361]);
+```
 
 **`screw(hole, thread [, turning(…)])`** — a PRINTED screw in a printed thread. The operands are the PLACED
 features: the `printed_thread_hole(d, p, depth)` cutter that was cut from the receiving part and
@@ -4128,6 +4272,97 @@ that each hold all six DOF (a panel mount, a bond, …; no screw) — while the 
 `check` prints the hint `W0772` (a nut on a stud?); `turning(thread)` silences it. So does
 `turning(hole)` on a HELD hole part while the thread's part is free (the part that really turns is
 then never swept); `turning(hole, thread)` silences that one.
+
+**Joint operands.** A joint may take a located `Face` or the placed solid itself.
+For example, `pivot(shaft, bore, -30deg, 30deg)` uses the shaft fused to one part
+and the cutter removed from the other. The construction frame of each solid is
+its locator, just as in `provide`. Use the actual placed feature in exactly one
+assembly member. A copied marker with the same dimensions has no such owner.
+A path rail still reads its path in the track's coordinates.
+
+Local functions named `link`, `assume`, `slide_x`, `slide_y`, `slide_z`, `turn_x`,
+`turn_y` or `turn_z` take precedence over the builtin in their own module.
+
+**`link(a, b, motions…)`** joins two located faces. List the freedoms in the first
+face's local frame. With no motions the link is rigid. Each direction may appear once.
+The order is the transform product, so `slide_x` followed by `turn_z` gives Tx · Rz.
+With three turns the middle angle must stay within ±80°. A range includes both ends,
+and must contain the initial value (`at` or the drawn zero).
+
+| Call | Arguments | Returns |
+| --- | --- | --- |
+| `slide_x([lo, hi[, at]])` | lengths along X | `Motion` |
+| `slide_y([lo, hi[, at]])` | lengths along Y | `Motion` |
+| `slide_z([lo, hi[, at]])` | lengths along Z | `Motion` |
+| `turn_x([lo, hi[, at]])` | angles about X | `Motion` |
+| `turn_y([lo, hi[, at]])` | angles about Y | `Motion` |
+| `turn_z([lo, hi[, at]])` | angles about Z | `Motion` |
+| `link(a, b[, …])` | two faces or placed solids and up to six motions | `JointRef` |
+| `assume(joint, reason)` | `JointRef`, `Text` | `JointRef` |
+
+A link closes a loop using exactly the directions it holds and any explicit
+driver values. Other joints place the parts first. Only a link with a range for
+every motion can place a part on its own. Several links may locate it together.
+With aligned frames, `link(a,b,slide_x())` and `link(a,b,slide_y())` together
+fix the pose. Two X slides leave X undecided (E0636).
+
+A `Motion` is a value. Given two lists of type `[Motion]`, write
+`link(a, b, ..of_slot, ..of_pin)`. The result names the joint. Its fields select
+the motions you gave it, for example `j.slide_x`.
+
+**`assume(joint, "reason")`** records why a hold may be taken on trust. The reason
+must contain text. For example, `assume(link(seat, lid), "a magnet holds it")` skips
+the push test. On a pivot, slide, rail or rest only an indeterminate retention claim
+can be assumed. A known escape, collision, open loop, exceeded limit or broken
+requirement still fails. A fully proved hold needs no assumption (W0635).
+
+For each direction a link holds, datum pushes the finished bodies both ways by up
+to 2 mm, or turns them by the corresponding arc at the outer radius. It samples
+both ends and intermediate poses, up to 33 per drive. With several drives it
+also tries the corners of their ranges and a fixed set of intermediate combinations,
+up to 33 additional positions. With more than five independent drives, all corners
+cannot fit within that limit and an otherwise successful probe remains indeterminate.
+The push itself is swept continuously. The test includes fitted hardware.
+Initial overlap gives no credit for a stop. A flush contact that adds no
+common material along the push can slide. A stop at every sample is **TESTED**,
+with the largest measured play, subject to the basis of its supports.
+This is a local test. A pin that engages a slot by 0.1 mm may pass even if the
+play in a second joint lets it rise 0.5 mm and then escape sideways. The test
+neither combines those pushes nor proves the hold between sampled poses.
+
+A **PROVEN** result needs no open point. **TESTED** means the hold was tried
+at the reported poses. **ASSUMED** relies on the stated reason. A stop, a group,
+a bolt, a motion or a spring reaction carries the weakest basis of the supports
+it uses. This includes rigid links with constant relative coordinates. Of two
+independent paths that each completely hold a body, the stronger one suffices.
+A flat rest alone leaves sliding and spin free. Reports
+end with all open points, including anything explicitly **NOT CHECKED**, even
+with `--brief`. Open points alone allow exit 0. Request `--proven` on `check`,
+`verify`, `assembly`, `build`, `draw` or `export` to refuse open points with exit 3.
+Before a strict write, datum runs the verification and assembly checks on all
+emitted machines. A measured failure takes priority and exits 1.
+Set `proven = true` under `[check]` in `datum.toml` for the whole project.
+
+**Naming a joint and its motions.** Bind the result of a joint call to refer to the joint
+already made. Both `JointRef` and `MotionRef` can be used as annotations, list elements,
+struct fields, parameters and function results.
+
+```datum
+fn turn(j: JointRef) -> MotionRef { return j.turn_z; }
+```
+
+With two located interfaces `axle` and `hub`, write `let j: JointRef = pivot(axle, hub);`
+and `let m: MotionRef = turn(j);`. Calling `turn` makes no further joint.
+
+| Joint | Motions in the first interface's frame |
+| --- | --- |
+| pivot | `j.turn_z` |
+| slide, rail, rail_along | `j.slide_z` (travel along the path for `rail_along`) |
+| rest | `j.slide_x`, `j.slide_y`, `j.turn_z` |
+
+Where a `MotionRef` is expected, `j` alone selects the only motion of a single-motion joint.
+A round slide's possible spin is uncontrolled. It has no `turn_z` to select. For a `rest`,
+choose one of the three motions explicitly. An unavailable or ambiguous choice gives `E0625`.
 
 **`pivot(axle, hub [, lo, hi [, at]])`** — the hub's part turns about the axle frame's `+Z`. At
 angle 0 the two frames coincide (the MODELED pose). Without a range it turns freely and follows
@@ -4247,7 +4482,7 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   narrower width if less. About their own positive axes, relative to their carrier, the turns obey
   `turn_b = -turn_a * teeth_a / teeth_b`. Turn the second gear into phase about its own axis **before** placing it
   (`E0527`). The virtual spur gears with `teeth / cos(cone_angle)` teeth must have a contact ratio of at least one.
-  The play at the large end is the sum of the two backlashes and must exceed the combined error of the flats.
+  The play at the large end is the sum of the two backlashes and must exceed the combined flank fit tolerance.
   Both the play and the module taper toward the apex. `datum assembly` measures common width at equal distances
   from the apex. The contact ratio in the report uses the finished flanks. If their tips run past the mate's
   base cone and clearance at the roots cannot be shown, the result is INDETERMINATE.
@@ -4258,11 +4493,11 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **`datum assembly`** looks at the finished parts: on the whole way that the ranges allow, the teeth that touch must be there with
   both flanks. A sector of a gear is right if its driving `pivot` has the range that the sector was made for. Then the
   motion is swept with the real teeth. The report has the contact ratio, the play and how far each pivot turns, and by how much
-  tips touch before the flanks do (gears with few teeth). Gears whose tips jam are `E0526`: a ring gear needs about 9 teeth more than the gear in it.
+  tips touch before the flanks do where that happens. Gears whose tips jam are `E0526`.
   Low tips may leave a contact ratio below 1: the edge of a tip then pushes on up to the next pair of teeth, and the report says how far the
   driven gear lags there. Up to 0.02 modules pass, more is `E0526`, and so is a missing tooth. (On crossed shafts the ratio has to be 1 at least.)
   A `rack_drive` is asked the same over the travel reached by its train: `PASS: rack … the finished teeth hold each other over the whole way`. A
-  pinion of few teeth needs some distance from its rack: 0.06 modules with 10 teeth, 0.1 with 8 (`E0526`).
+  small pinion can lose contact where undercut leaves too little involute. Check the full travel, including bends.
   On crossed shafts, too, the finished tips have to pass the finished mate beside its flanks (a worm on a wheel of fewer than some 17
   teeth comes to its roots), and the teeth have to touch wherever the two gears slide to on their pins: a short worm with much end
   float is INDETERMINATE until it is longer or its stops are closer.
@@ -4274,10 +4509,8 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   finds it). Joints turn without play, so what the play of a train adds up to under a load is not in the poses, and shafts do not
   tilt in loose bores: a worm wants two bearings far apart. How much the
   teeth carry, friction, and whether a worm locks itself: datum turns the worm by its wheel in the same way as the wheel by the worm.
-- **Refused or undecided today:** a
-  ring gear on a shaft that crosses, a worm on a parallel one, two worms (`E0526`), a
-  `spring_stop`, a spring, a `load` or a wanted drive force in an assembly with a `gear_drive` (`E0841`: emit
-  that load in an assembly without it).
+- A ring gear on a shaft that crosses, a worm on a parallel one and two worms are refused (`E0526`).
+  A load on the pinion can settle a free carriage (§9.6).
 - **A helical gear goes in between teeth that are in already** as they lead it: it turns while it slides along its axis, right-handed
   teeth like a right-handed screw. datum tries that way for the part and for the parts fastened to it, wherever no straight way
   is free, judges everything on it, and the instructions say how far and which way round it is turned. Where two mates ask for
@@ -4395,6 +4628,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
   be in; and one of several does where they cannot all be in the other places (two screws in two holes). It is
   INDETERMINATE where it is hit in some places only, or where nobody knows them all. A nut is turned
   nobody knows how: what comes nearer than its corners but not nearer than its flats is INDETERMINATE.
+  At an interior turning point of a linkage, drive selection allows for the
+  distance to the neighbouring samples. A `couple` follower instead uses the
+  extrema of its law over the stretch its leader visited.
   Independent motions are each swept with the
   others at their pose. Only the joints of the assembly that is reported are swept. A `rail_along` is swept over its arc lengths (the carriage at the path
   frame of every sample, a `rack_drive`n pinion turning with it, so its real teeth meet the
@@ -4420,8 +4656,9 @@ meshes once. The call joins and holds nothing: that is the work of the `pivot`s.
 - **Gaps.** A `gap:` line tells how near moving parts come: `` `car` / `post` — smallest gap seen
   0.300mm, with rail #0 at 5.156mm``, measured by the kernel at that pose (of poses that are as near,
   at the first sample). `elsewhere it may be down
-  to …` is the bound for the poses that were not measured, between the samples too. Beyond 2 mm no
-  number is given. `at any angle of
+  to …` is the bound for the poses that were not measured, between the samples too.
+  For gears and coupled motions this uses both bodies’ travel from the collision check.
+  Beyond 2 mm no number is given. `at any angle of
   the screw` and `with its panel nut` say what was measured beside the part as drawn. A screw (with a
   locator) or washer that something passes nearer than 1 mm, and nearer than the parts it is on, has a line of its
   own under the sweep. No requirement asks about it.
@@ -4650,6 +4887,26 @@ force. It supplies no rigid constraint and leaves every declared driver pose `at
 `outer_d` (all `Length`), `rate` (`Stiffness`), and `active_coils` (`Count`). The two
 diameters describe the relaxed spring. `SpringGuide`, `SpringSite` and `StopSite` are opaque.
 
+For a stated mounting order (§9.5), bind the installation to a name, for example
+`let bias = spring(a, b, coil, spring_rod(rod, 0.7mm));`. Write
+`assembly(base, steps: [bias, cap])`. Give the site once, directly in the list.
+Consecutive sites are seated in list order before the next part presses them together.
+During each entry, the earlier springs under that part are still relaxed. Their
+loading envelopes must also clear one another throughout the closing stroke.
+Before pressing, fasten the first seat to the base or back it with a fixed bearing
+surface under the load. The hand pressing the lid cannot also hold a loose seat.
+Only one closing member can be held at once, including while its bolts go in.
+An unresolved reaction or hold is indeterminate (`W0832`).
+Use the site returned by other spring forms such as `torsion_on` in the same list. Datum checks
+the approach, loading stroke and release with the parts and fastenings in place at
+that step. A missing site or a run with no closing member is `E0616`.
+Two emitted poses can share a verified flat order if the members, legs and spring
+sequences agree and the existing motion proof connects the poses. Other stated
+orders are checked separately.
+The site returned by `flexure_joint` can be used to measure torque. A living hinge
+is printed with both halves and has no separate mounting step. Use an ordinary
+`assembly` for that print.
+
 - **Stock and working range.** Use `spring_wire_dh` or `spring_wire_14310`. Both expose
   `density`, `youngs_modulus` and `shear_modulus`. Lengths must be finite and positive,
   the wire diameter must be in the stock's table and at most 20 mm, `4 ≤ D/d ≤ 20`, and
@@ -4872,6 +5129,33 @@ Statics checks whether the other connectors can balance the load while leaving
 those directions free. An equilibrium that needs an unsupported reaction
 produces `E0841`.
 
+**Gears and racks.** Each `gear_drive` or `rack_drive` transmits the work of the loads,
+springs and stops through the whole train, including planets on a moving carrier.
+The calculation ignores friction and worm self-locking.
+Give the driving joint the range and `at`. Leave `at` off its followers. With no
+prescribed drive, a spring on one shaft can balance a load on another.
+The holding effort cancels the work of the loads in the positive drive direction.
+For example, one radian on a 20-tooth gear turns its 60-tooth mate by −⅓ radian.
+A +300 N·mm couple on the mate therefore needs +100 N·mm on the first shaft.
+Two coaxial bearings can support the same shaft, even on separate parts fixed
+together. A second free `pivot` or a coaxial round `slide` allows shaft rotation.
+A keyed `rail` blocks it. A linkage loop that constrains a train joint or an
+extra hold on a follower gives `E0841`. A `couple` passes loads on in the same way, and one
+with a motion that closes a loop gives `E0841` too (§9.5).
+
+On a rack put `at` on the driving pinion or the driving carriage. Use
+`drive_torque(axle, hub)` for the motor torque at the pinion. When the carriage
+drives, the same metric gives the equivalent torque on its free pinion.
+Use `drive_force` on the two faces of the driving `rail` or `slide`, or a located
+track face and the carriage face of `rail_along`. Multiply the torque by the
+signed pinion turn per mm to get the force. On a straight rack a 5 mm pitch
+radius makes 10 N equivalent to 50 N·mm in magnitude. A pinion of radius 6 mm
+closing two jaws against 10 N each needs 120 N·mm. On a bend the rolling
+advance at the pitch point determines the conversion. At a tangent join where
+the rate changes abruptly, the report gives the efforts from each side. A
+limit must hold on both sides. For a turn of radius 50 mm with the pitch line
+10 mm inward, the same 10 N takes 62.5 N·mm on the bend.
+
 Use located interfaces with both stop +Z axes pointing into the allowed half-space.
 The gap is the projection from the support plane to the hit plane along the support's
 +Z. The two axes must agree within 0.1° at contact. Place the origins on the finished
@@ -4881,6 +5165,8 @@ only when its support is independently rigidly anchored to ground, its hit membe
 fixed in all six DOF to the spring-loaded body, and the certified lower reaction bound
 stays strictly positive at the same finished pose with every `load(...)` removed.
 Reported reactions and `stop_reaction` obligations include the declared loads.
+For coupled straight rails the reaction bound includes the slopes at contact and
+across the contact tolerance, including any change in spring force.
 Pin and rail slide-off and nest retention are checked independently.
 
 Each emit with both operands gets its own check. Use separate emits for separate loads,

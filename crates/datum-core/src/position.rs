@@ -94,9 +94,10 @@ mod holds;
 mod judge;
 mod measure;
 mod number;
+pub(crate) use number::trig_at;
 mod proof;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::assembly::{AssemblyGraph, Transform};
 use crate::ir::Design;

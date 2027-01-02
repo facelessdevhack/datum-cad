@@ -621,8 +621,7 @@ pub enum ShapeKind {
     /// `extrude(profile, height, axis)` — drag a 2D [`Profile`] (by `profile`, an
     /// index into [`Design::profiles`]) straight along the `axis` (`inputs[0]`, the
     /// `+Z` datum) for `height`, producing a prism. The degenerate ("straight")
-    /// sweep: no path type is needed — the path is the existing `Axis`, exactly as
-    /// `gear_prism` extrudes its tooth profile. Lowers to
+    /// sweep: no path type is needed — the path is the existing `Axis`. Lowers to
     /// [`crate::geom::GeometryBackend::profile`] (a planar face from the profile's
     /// discretized polygon) then [`crate::geom::GeometryBackend::extrude`] (a
     /// `BRepPrimAPI_MakePrism` along `+Z`). A degenerate profile dimension (E0439),
@@ -1671,6 +1670,10 @@ pub enum ConnectorKind {
     /// support face (its `+Z` up): no sinking in, no tilting; it may slide in the plane
     /// and turn about the normal (its in-plane coordinates) unless other connectors
     /// hold it.
+    Motions {
+        joint: usize,
+        motions: crate::joint_table::Motions,
+    },
     Rest {
         /// Index into [`Design::mech_joints`].
         joint: usize,
@@ -1717,6 +1720,7 @@ impl ConnectorKind {
             ConnectorKind::Rail { .. } => "rail",
             ConnectorKind::PathRail { .. } => "rail_along",
             ConnectorKind::Rest { .. } => "rest",
+            ConnectorKind::Motions { .. } => "link",
             ConnectorKind::Attach => "attached reference",
             ConnectorKind::Dovetail { .. } => "dovetail",
         }
@@ -1731,7 +1735,8 @@ impl ConnectorKind {
             | ConnectorKind::Slide { joint }
             | ConnectorKind::Rail { joint }
             | ConnectorKind::PathRail { joint }
-            | ConnectorKind::Rest { joint } => Some(joint),
+            | ConnectorKind::Rest { joint }
+            | ConnectorKind::Motions { joint, .. } => Some(joint),
             _ => None,
         }
     }
@@ -1832,27 +1837,12 @@ impl ConnectorKind {
             // A tightened printed thread holds the screwed part completely; an attached
             // reference moves with its part.
             ConnectorKind::Screw { .. } | ConnectorKind::Attach => DofSet::ALL,
-            // A pivot holds the hub on its axis (the axial hold is a retention claim the
-            // geometry must prove, `crate::retention`); the turn about +Z is free.
-            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Tz, Dof::Rx, Dof::Ry])
-            }
-            // A round slide holds the carriage on the axis; travel and spin stay free.
-            ConnectorKind::Slide { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry])
-            }
-            // A keyed rail also holds the spin; a rail along a path the same, in the path
-            // frame at its pose (its travel is the path's tangent there).
-            ConnectorKind::Rail { .. } | ConnectorKind::PathRail { .. } => {
-                DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
-            }
-            // A rest holds the part ON its support: no sinking, no tilt.
-            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tz, Dof::Rx, Dof::Ry]),
             // A dovetail holds everything but the slide back out along its axis (+Z):
             // that is another connector's job, or a lift-out claim (like a nest's).
             ConnectorKind::Dovetail { .. } => {
                 DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rx, Dof::Ry, Dof::Rz])
             }
+            joint => joint.table().held(),
         }
     }
 }
@@ -1936,16 +1926,6 @@ impl Connector {
             // because the joint proofs show the parts cannot come apart.
             ConnectorKind::Ball { .. } => DofSet::from_slice(&[Dof::Rx, Dof::Ry, Dof::Rz]),
             ConnectorKind::Hinge { .. } => DofSet::from_slice(&[Dof::Rx]),
-            // A mechanism joint's coordinates are its purpose: the pivot's turn, the
-            // travel of a slide / rail (NOT a round slide's spin), a rest's in-plane
-            // freedom (set down — reported as such, not loose).
-            ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. } => {
-                DofSet::from_slice(&[Dof::Rz])
-            }
-            ConnectorKind::Slide { .. }
-            | ConnectorKind::Rail { .. }
-            | ConnectorKind::PathRail { .. } => DofSet::from_slice(&[Dof::Tz]),
-            ConnectorKind::Rest { .. } => DofSet::from_slice(&[Dof::Tx, Dof::Ty, Dof::Rz]),
             // A bayonet's spin is LOCKED by the twist, not an intended freedom — so,
             // like every non-gear kind, it declares nothing intentionally free.
             ConnectorKind::Coaxial
@@ -1962,6 +1942,7 @@ impl Connector {
             | ConnectorKind::Screw { .. }
             | ConnectorKind::Attach
             | ConnectorKind::Dovetail { .. } => DofSet::EMPTY,
+            joint => joint.table().intended(),
         }
     }
 
@@ -2160,6 +2141,17 @@ impl ScrewSpec {
     }
 }
 
+/// Index in [`Design::mech_joints`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct JointRef(pub usize);
+
+/// A coordinate in [`Design::mech_joints`], in the joint table's product order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct MotionRef {
+    pub joint: usize,
+    pub component: usize,
+}
+
 /// The kind of a [`MechJoint`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MechKind {
@@ -2174,24 +2166,25 @@ pub enum MechKind {
         rail: usize,
     },
     Rest,
+    Motions(crate::joint_table::Motions),
 }
 
 impl MechKind {
     pub fn is_angular(self) -> bool {
-        matches!(self, Self::Pivot | Self::Flexure { .. })
+        self.angular(0)
     }
 
     /// The source form (`pivot`, `slide`, …).
     pub fn form(self) -> &'static str {
-        match self {
-            MechKind::Pivot => "pivot",
-            MechKind::Flexure { .. } => "flexure_joint",
-            MechKind::Slide => "slide",
-            MechKind::Rail => "rail",
-            MechKind::PathRail { .. } => "rail_along",
-            MechKind::Rest => "rest",
-        }
+        self.connector(0).name()
     }
+}
+
+/// Limits and prescribed value of one motion, in mm or radians.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Coordinate {
+    pub range: Option<(f64, f64)>,
+    pub at: Option<f64>,
 }
 
 /// A MECHANISM joint (`pivot` / `slide` / `rail` / `rest`): its declared range and its
@@ -2199,9 +2192,12 @@ impl MechKind {
 /// coordinate is the hub's turn about the axle's `+Z` (radians); a slide's / rail's the
 /// carriage's travel along the guide's `+Z` (mm); a rest has three in-plane coordinates
 /// and no range.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct MechJoint {
+    pub assumption: Option<String>,
     pub kind: MechKind,
+    /// Coordinates after the first. Unspecified coordinates are free.
+    pub additional: Vec<Coordinate>,
     /// The declared range `(lo, hi)` (radians for a pivot, mm otherwise); `None` = free
     /// (a pivot without a range turns freely; a rest is never ranged).
     pub range: Option<(f64, f64)>,
@@ -2213,6 +2209,176 @@ pub struct MechJoint {
     /// (mm): `(outer member, inner member)` = (hub / carriage bore, axle / guide).
     pub fit: Option<(f64, f64)>,
     pub span: Span,
+}
+
+impl std::fmt::Debug for MechJoint {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("MechJoint");
+        d.field("kind", &self.kind)
+            .field("range", &self.range)
+            .field("at", &self.at);
+        if !self.additional.is_empty() {
+            d.field("additional", &self.additional);
+        }
+        if let Some(reason) = &self.assumption {
+            d.field("assumption", reason);
+        }
+        d.field("fit", &self.fit).field("span", &self.span).finish()
+    }
+}
+
+impl MechJoint {
+    fn reported_count(&self) -> usize {
+        let t = self.kind.table();
+        if t.support {
+            1
+        } else {
+            t.motions().len()
+        }
+    }
+
+    pub fn coordinate(&self, component: usize) -> Coordinate {
+        if component == 0 {
+            Coordinate {
+                range: self.range,
+                at: self.at,
+            }
+        } else {
+            self.additional
+                .get(component - 1)
+                .copied()
+                .unwrap_or_default()
+        }
+    }
+
+    pub fn set_coordinates(&mut self, values: &[Coordinate]) {
+        let first = values.first().copied().unwrap_or_default();
+        self.range = first.range;
+        self.at = first.at;
+        self.additional = values
+            .iter()
+            .copied()
+            .take(self.kind.table().motions().len())
+            .skip(1)
+            .collect();
+    }
+
+    pub fn coordinates(&self) -> impl Iterator<Item = Coordinate> + '_ {
+        (0..self.kind.table().motions().len()).map(|i| self.coordinate(i))
+    }
+
+    pub(crate) fn drivers(&self) -> impl Iterator<Item = Option<f64>> + '_ {
+        let supported = self.kind.table().support;
+        self.coordinates().map(move |c| c.at.filter(|_| !supported))
+    }
+}
+
+impl From<usize> for MotionRef {
+    fn from(joint: usize) -> Self {
+        Self {
+            joint,
+            component: 0,
+        }
+    }
+}
+
+impl MotionRef {
+    pub(crate) fn get<T>(self, q: &[Vec<T>]) -> Option<&T> {
+        q.get(self.joint)?.get(self.component)
+    }
+
+    pub(crate) fn get_mut<T>(self, q: &mut [Vec<T>]) -> Option<&mut T> {
+        q.get_mut(self.joint)?.get_mut(self.component)
+    }
+
+    /// The part after `#` in a report. A single coordinate keeps the joint's number.
+    pub fn number(self, design: &Design) -> String {
+        let mut number = self.joint.to_string();
+        if let Some(spec) = design.mech_joints.get(self.joint) {
+            let table = spec.kind.table();
+            if !table.support && table.motions().len() > 1 {
+                if let Some(way) = table.motions().get(self.component) {
+                    number.push('.');
+                    number.push_str(way.name());
+                }
+            }
+        }
+        number
+    }
+
+    pub(crate) fn from_slot(slot: usize, joints: usize) -> Self {
+        let n = joints.max(1);
+        Self {
+            joint: slot % n,
+            component: slot / n,
+        }
+    }
+
+    pub fn slot(self, d: &Design) -> usize {
+        self.joint + self.component * d.mech_joints.len()
+    }
+
+    pub fn value(self, values: &[Option<Vec<f64>>]) -> Option<f64> {
+        values
+            .get(self.joint)?
+            .as_ref()?
+            .get(self.component)
+            .copied()
+    }
+
+    pub fn at(self, value: f64) -> crate::mechanism::CoordOverride {
+        (self.joint, self.component, value)
+    }
+}
+
+impl Design {
+    /// Flat motion slots in sweeps and drag. The first coordinate keeps the joint index.
+    pub fn motion_ref(&self, slot: usize) -> MotionRef {
+        MotionRef::from_slot(slot, self.mech_joints.len())
+    }
+
+    pub fn motion_slots(&self, joint: usize) -> impl Iterator<Item = usize> + '_ {
+        let n = self
+            .mech_joints
+            .get(joint)
+            .map_or(0, MechJoint::reported_count);
+        (0..n).map(move |component| MotionRef { joint, component }.slot(self))
+    }
+
+    /// Storage includes every addressable coordinate, even when a support
+    /// occupies just one row in the report.
+    pub(crate) fn slot_count(&self) -> usize {
+        self.mech_joints.len()
+            * self
+                .mech_joints
+                .iter()
+                .map(|j| crate::mechanism::coordinate_count(j.kind))
+                .max()
+                .unwrap_or(0)
+                .max(1)
+    }
+
+    pub fn motion_name(&self, slot: usize) -> String {
+        let m = self.motion_ref(slot);
+        let Some(kind) = self.mech_joints.get(m.joint).map(|j| j.kind) else {
+            return "joint".into();
+        };
+        format!("{} #{}", kind.form(), m.number(self))
+    }
+
+    pub fn motion_coordinate(&self, slot: usize) -> Coordinate {
+        let m = self.motion_ref(slot);
+        self.mech_joints
+            .get(m.joint)
+            .map_or(Coordinate::default(), |j| j.coordinate(m.component))
+    }
+
+    pub fn motion_angular(&self, slot: usize) -> bool {
+        let m = self.motion_ref(slot);
+        self.mech_joints
+            .get(m.joint)
+            .is_some_and(|j| j.kind.angular(m.component))
+    }
 }
 
 /// A stable index into [`Design::parts`]. Newtyped so it cannot be confused with a
@@ -2340,7 +2506,6 @@ pub struct Obligation {
 
 impl std::fmt::Debug for Obligation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // As derived, but without a `way_out` that is not there (the golden IR dumps).
         let Obligation {
             description,
             target,
@@ -2929,10 +3094,34 @@ pub struct Leg {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum StepMember {
+    Part(ShapeId),
+    Chain(Vec<ShapeId>),
+}
+
+#[derive(Clone, PartialEq)]
 pub struct Step {
-    pub member: ShapeId,
+    pub member: StepMember,
+    /// Sites seated immediately before this member, in mounting order.
+    pub springs: Vec<(crate::spring::SpringSiteId, Span)>,
     pub legs: Vec<Leg>,
     pub span: Span,
+}
+
+impl std::fmt::Debug for Step {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut d = f.debug_struct("Step");
+        match &self.member {
+            StepMember::Part(id) => d.field("member", id),
+            StepMember::Chain(links) => d.field("chain", links),
+        };
+        if !self.springs.is_empty() {
+            d.field("springs", &self.springs);
+        }
+        d.field("legs", &self.legs)
+            .field("span", &self.span)
+            .finish()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -2985,6 +3174,8 @@ pub struct Design {
     pub stated_orders: Vec<StatedOrder>,
     /// Source expressions for pasting an order, with element index for spreads.
     pub assembly_sources: BTreeMap<ShapeId, Vec<(Span, Option<usize>)>>,
+    /// Visible site bindings at the call to `assembly`, for pasting the order.
+    pub assembly_springs: BTreeMap<ShapeId, BTreeMap<crate::spring::SpringSiteId, String>>,
     /// A request of `datum assembly`. Other callers always need an order.
     pub order_policy: Option<crate::insertion::OrderPolicy>,
     /// All statically-evaluated `require(...)` predicates, in source order. The
@@ -3093,6 +3284,8 @@ pub struct Design {
     /// Every `rack_drive(rack, pinion)`: a pinion's pivot driven by a `rail_along`'s
     /// travel. Rendered only when non-empty.
     pub rack_drives: Vec<crate::path_rail::RackDrive>,
+    /// Prescribed follower coordinates, in leader-first order.
+    pub couples: Vec<crate::mechanism::couple::Couple>,
     /// Every `gear_drive(a, b)`: two spur gears that turn each other. Rendered only when non-empty.
     pub gear_drives: Vec<crate::gear_drive::GearDrive>,
     /// Every `dovetail_joint(...)` built, in evaluation order (index of
@@ -3363,6 +3556,7 @@ impl std::fmt::Debug for Design {
             stated_orders,
             order_policy: _,
             assembly_sources: _,
+            assembly_springs: _,
             requirements,
             ensures,
             obligations,
@@ -3395,6 +3589,7 @@ impl std::fmt::Debug for Design {
             mech_joints,
             path_rails,
             rack_drives,
+            couples,
             gear_drives,
             dovetails,
             check_view: _,
@@ -3504,6 +3699,9 @@ impl std::fmt::Debug for Design {
         }
         if !rack_drives.is_empty() {
             d.field("rack_drives", rack_drives);
+        }
+        if !couples.is_empty() {
+            d.field("couples", couples);
         }
         if !gear_drives.is_empty() {
             d.field("gear_drives", gear_drives);

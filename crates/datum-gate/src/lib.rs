@@ -9,6 +9,7 @@
 use std::process::ExitCode;
 
 pub mod circulation;
+pub mod evidence;
 pub mod export;
 pub mod fields;
 pub mod gaps;
@@ -21,6 +22,7 @@ pub mod memory;
 pub mod motion;
 pub mod mounting_pose;
 pub mod phases;
+mod proven;
 pub mod records;
 pub mod report;
 pub mod requirements;

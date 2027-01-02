@@ -4,6 +4,78 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
+## [0.59.0.0] - 2027-01-01
+
+### Added
+
+- **`link`: a joint of your own.** You name the directions that may move, and datum holds the rest. It pushes the
+  finished parts both ways in every held direction and reports the joint as TESTED with the play it measured. For
+  example `link(slot, pin, slide_x(-3mm, 0mm), turn_z());` keeps a pin in a slot. `links::pin_slot` from
+  `std/links` is a ready-made one.
+- **`assume`: a hold you take on trust,** with a reason that every report repeats. For example
+  `assume(link(seat, lid), "a magnet holds it");`. It cannot turn a measured failure into a pass.
+- **`couple`: one motion follows another,** by a ratio, a table of points or a function. For example
+  `couple(turn, travel, 8mm / 360deg);` moves a rail 8 mm per turn; `links::leadscrew(turn, travel, 8mm)` is the
+  same. The motion itself is reported as ASSUMED. Loads and drive torque act through couples, gears and racks.
+- **`--proven`** on `check`, `verify`, `assembly`, `build`, `draw` and `export` refuses every open point (tested,
+  assumed, not checked) with exit 3 before a file is written. `proven = true` under `[check]` in `datum.toml` does
+  the same for a project.
+- Joints return values. `let j = rail(…);` gives `j.slide_z` to `couple`, and both `JointRef` and `MotionRef` can be
+  passed to your functions. Joints also take the placed solids themselves, as `pivot(shaft, bore, -30deg, 30deg)`.
+- Examples: `scissor_lift.datum`, `cam_follower.datum`, `geneva.datum`.
+
+### Changed
+
+- Reports end with their open points. A design with only open points still exits 0. In `--json` they are `open`
+  records, and the final record counts `tested`, `assumed` and `not_checked`.
+- A mechanism sweep rejects a half-turn that reverses a direction held by a joint, and checks positions in between
+  even when a turn ends where it started.
+- A pinion driven by a rack whose travel through a linkage loop is unknown is INDETERMINATE.
+
+## [0.58.0.0] - 2027-01-01
+
+### Added
+
+- You can put spring sites and the full list of a ride's links in an assembly's steps.
+- Springs under one lid share a hold until the last fastening takes the load.
+- A chain can go in before its cover. Later parts must clear the closed chain.
+- The order found by datum assembly now includes named spring sites and link lists.
+- Datum explains when a bench group would have to carry a loaded spring or a chain whose movement it cannot check.
+- Spring checks include the seating order and the hold needed while a bolt goes in; with `steps:` also the support under the first seat.
+
+## [0.57.0.0] - 2027-01-01
+
+### Added
+
+- **Springs, loads and drive torque act through gears and racks.** An assembly with a `gear_drive`, or a `rack_drive` beside a
+  `rail` or `slide`, was refused with `E0841`. Now `drive_torque` and `drive_force` give the holding effort through gear trains,
+  planetary gears, worms, bevel gears and racks, and a machine with springs comes to rest where all parts of the train are
+  in balance. A 20-tooth gear holding a 60-tooth gear against 300 N·mm needs 100 N·mm. Friction is not counted, and a worm
+  gets no credit for holding itself.
+- Still refused with `E0841`: a linkage loop that holds a joint of the train, and a second hold on a following shaft.
+
+### Changed
+
+- **The shape of every gear changes.** `spur_gear` and `helical_gear` have smooth involute flanks, circular tips and the
+  rounded root that the ISO 53 rack (corner radius 0.38 modules at 20°) cuts, in place of polygons. Tip and root radius
+  stay. Below about 17 teeth at 20° the root is now undercut, and the contact ratio counts only the flank that is left.
+  The teeth of a helical gear follow a true screw sweep: tip diameter and play are the same over the whole width, and
+  the limit on how far they turn is gone (#702, #707). STEP files of gears are much smaller.
+- **Ring gears have shorter tips**, so that the rounded root of a planet clears them: 60 teeth at 20° now end 0.87
+  modules inside the pitch circle, not 1. Gaps and measured numbers of machines with gears or racks differ.
+- Racks have rounded gaps, straight bevel teeth follow the spherical involute on their cones, and the assembly check
+  reads the flanks that are left on the finished parts.
+- **If you have printed gears already:** module, tooth count, pressure angle, tip and root radius of outer gears are
+  unchanged. Ring tips printed before stand 0.13 modules farther in (60 teeth) than the new design; a new planet
+  beside an old ring was not checked. Print both again.
+
+### Fixed
+
+- **A load on the pinion of a rack is no longer lost** (#699): it moves the carriage.
+- A spring or stop result that differs between poses is printed in full each time, not shortened to the first one.
+- A gear whose flanks are cut off along their curve (by a turned-down tip, for example) is a valid body again where
+  datum passes the exact shape on: bodies for Fusion and the Python B-rep. The edges of such a face did not fit its surface.
+
 ## [0.56.0.0] - 2027-01-01
 
 ### Added

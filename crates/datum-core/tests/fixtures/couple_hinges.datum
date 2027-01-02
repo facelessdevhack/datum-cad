@@ -1,0 +1,14 @@
+struct Fit { d: Length }
+fn main() {
+    process fdm;
+    let base = box(3mm,3mm,1mm);
+    let driver = move(cylinder(1mm,1mm,datum_z()),0mm,0mm,50mm);
+    let wheel = move(cylinder(1mm,1mm,datum_z()),0mm,0mm,10mm);
+    let mark = cylinder(1mm,1mm,datum_z());
+    let bore = cylinder(2mm,1mm,datum_z());
+    let j = pivot(provide(base.a,Fit { d: 1mm },mark),provide(driver.a,Fit { d: 2mm },bore),0deg,360deg);
+    pivot(provide(base.b,Fit { d: 1mm },mark),provide(wheel.b,Fit { d: 2mm },bore));
+    let cut = pivot(provide(base.c,Fit { d: 1mm },mark),provide(wheel.c,Fit { d: 2mm },bore),0deg,360deg);
+    couple(j,cut,32);
+    emit assembly(base,driver,wheel);
+}

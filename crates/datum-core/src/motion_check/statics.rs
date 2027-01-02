@@ -5,7 +5,7 @@ use crate::assembly::{AssemblyGraph, SolveResult};
 use crate::diag::{Diagnostic, Label};
 use crate::discharge::Status;
 use crate::geom::{GeometryBackend, Handle};
-use crate::ir::{ConnectorKind, Design, MechKind};
+use crate::ir::{ConnectorKind, Design, MechKind, MotionRef};
 use crate::spring::SpringKind;
 use crate::spring_statics::{DriverEffort, Equilibrium, FinishedStatics, StopSiteId};
 
@@ -40,7 +40,7 @@ impl SweepContext<'_> {
     /// efforts can still lack a bound.
     pub(super) fn check(
         &self,
-        driver: usize,
+        driver: MotionRef,
         samples: &[f64],
         unsolved: Option<f64>,
         kinematic: bool,
@@ -48,7 +48,7 @@ impl SweepContext<'_> {
     ) -> (Vec<StaticsRange>, Vec<Diagnostic>) {
         let design = self.design;
         let graph = self.graph;
-        let Some(joint) = design.mech_joints.get(driver) else {
+        let Some(joint) = design.mech_joints.get(driver.joint) else {
             return Default::default();
         };
         let Some((&lo, &hi)) = samples.first().zip(samples.last()) else {
@@ -57,7 +57,7 @@ impl SweepContext<'_> {
         let annotate = |d: Diagnostic, q| {
             d.with_label(Label::new(
                 joint.span,
-                format!("{} #{driver} at {q:.6}", joint.kind.form()),
+                format!("{} at {q:.6}", design.motion_name(driver.slot(design))),
             ))
         };
         let bounded = self.branch_bounded(driver, lo, hi);
@@ -78,7 +78,7 @@ impl SweepContext<'_> {
         sample_points.sort_by(f64::total_cmp);
         sample_points.dedup();
         for q in sample_points {
-            match self.model.settle(design, graph, &[(driver, 0, q)]) {
+            match self.model.settle(design, graph, &[driver.at(q)]) {
                 Ok(Some(equilibrium)) => {
                     let verified = FinishedStatics::verify(
                         design,
@@ -146,7 +146,7 @@ impl SweepContext<'_> {
             // Pinned joints within a rigid side may also report efforts. Their
             // reactions are not the derivative along the swept translation.
             bounds.retain(|bound| {
-                matches!(bound, StaticsRange::Drive { effort, .. } if effort.joint == driver)
+                matches!(bound, StaticsRange::Drive { effort, .. } if effort.motion() == driver)
             });
         }
         (bounds, diagnostics)
@@ -163,7 +163,7 @@ impl SweepContext<'_> {
     /// the loops and the driver put them — every member no neutral mode moves at any of
     /// those poses (one a neutral mode moves stands at its modeled coordinate only, and may
     /// be anywhere along the mode).
-    pub(super) fn kinematic_branch(&self, driver: usize, samples: &[f64]) -> Option<Vec<bool>> {
+    pub(super) fn kinematic_branch(&self, driver: MotionRef, samples: &[f64]) -> Option<Vec<bool>> {
         if !self.design.spring_stops.is_empty() || samples.len() < 2 {
             return None;
         }
@@ -172,15 +172,12 @@ impl SweepContext<'_> {
         use rayon::prelude::*;
         let neutral: Vec<Option<Vec<usize>>> = points
             .par_iter()
-            .map(|&q| {
-                match self
-                    .model
-                    .settle(self.design, self.graph, &[(driver, 0, q)])
-                {
+            .map(
+                |&q| match self.model.settle(self.design, self.graph, &[driver.at(q)]) {
                     Ok(Some(e)) if e.kinematic() => Some(e.neutral_members),
                     _ => None,
-                }
-            })
+                },
+            )
             .collect();
         let mut determined = vec![true; self.graph.parts.len()];
         for members in neutral {
@@ -209,7 +206,7 @@ impl SweepContext<'_> {
             })
     }
 
-    pub(super) fn branch_bounded(&self, driver: usize, lo: f64, hi: f64) -> bool {
+    pub(super) fn branch_bounded(&self, driver: MotionRef, lo: f64, hi: f64) -> bool {
         lo == hi || self.affine_rail(driver) || self.affine_drive()
     }
 
@@ -255,14 +252,14 @@ impl SweepContext<'_> {
         })
     }
 
-    pub(super) fn affine_rail(&self, driver: usize) -> bool {
-        if self.drivers != [driver] {
+    pub(super) fn affine_rail(&self, driver: MotionRef) -> bool {
+        if self.drivers != [driver.slot(self.design)] {
             return false;
         }
         if !self
             .design
             .mech_joints
-            .get(driver)
+            .get(driver.joint)
             .is_some_and(|j| j.kind == MechKind::Rail)
         {
             return false;
@@ -272,7 +269,7 @@ impl SweepContext<'_> {
             self.design
                 .connectors
                 .get(e.connector)
-                .is_some_and(|c| c.kind.mech_joint() == Some(driver))
+                .is_some_and(|c| c.kind.mech_joint() == Some(driver.joint))
         });
         let Some(edge) = active.next() else {
             return false;

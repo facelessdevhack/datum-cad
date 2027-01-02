@@ -462,6 +462,7 @@ fn run_inner(args: &TargetArgs<'_>) -> ExitCode {
         &roots,
         &source,
         crate::Checks {
+            proven: crate::report::proven(result.project.as_ref()),
             obligations: args.check_obligations,
             fem: args.fem,
         },

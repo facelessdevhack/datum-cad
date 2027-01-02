@@ -41,8 +41,9 @@ const MARGIN_MM: f64 = 0.1;
 const BETWEEN: usize = 40;
 const IN_VAIN: usize = 10;
 /// The most kernel measurements for a pair without meshes that a requirement names or that is
-/// measured on a cut-out, for any other one, and those of all the pairs of a sweep that no
-/// requirement names.
+/// measured on a cut-out, and for one whose way turns back between its samples (a `couple` by a
+/// table or a function: it is as near at several places, and the first of them is told), for any
+/// other one, and those of all the pairs of a sweep that no requirement names.
 const ALONE: usize = 96;
 const FEW: usize = 24;
 /// The same for a worm and its wheel, one of which takes seconds.
@@ -55,6 +56,11 @@ const CLOSER: usize = 8;
 /// How many of the poses between the samples that the certificate of a pair measured are taken over,
 /// the nearest first, and how many of those that it knows a bound of.
 const FROM_PROOF: usize = 8;
+
+/// Where a gap (mm) stands among others: two that are the same stand side by side, whatever their last digits say.
+pub fn gap_rank(gap: f64) -> i64 {
+    (gap / SAME_MM).round() as i64
+}
 
 /// What the certificate of a pair knows of one pose.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -197,6 +203,7 @@ pub(super) type Left = BTreeMap<(usize, usize), Checked>;
 
 /// One sweep as [`gaps`] reads it.
 pub(super) struct Swept<'a> {
+    pub path: &'a super::PathSweep<'a>,
     pub base: &'a [Option<Transform>],
     pub qs: &'a [f64],
     pub shown: Shown,
@@ -303,7 +310,7 @@ pub(super) fn gaps(
                 n.spent = known.by_kernel;
             }
         }
-        if pair.lowest_between().is_none_or(|(_, low)| low >= GAP_MM) {
+        if pair.lowest_between(s).is_none_or(|(_, low)| low >= GAP_MM) {
             out[pair.at].nearest = Nearest::Beyond { least: GAP_MM };
         } else {
             open.push(pair);
@@ -351,6 +358,7 @@ pub(super) fn gaps(
                 _ if !crate::collide::enabled() => SWITCHED_OFF,
                 None if p.asked || small => ALONE,
                 _ if !p.asked && s.crossed.contains(&(out[p.at].a, out[p.at].b)) => SLOW,
+                _ if s.path.bends(p.task.on[0], p.task.on[1]) => ALONE,
                 _ => FEW,
             };
             if p.is_shared() && most > free && !now.is_empty() {
@@ -410,10 +418,21 @@ impl Pair {
     }
 
     /// Where the gap may be smallest between two poses beside each other, and how small.
-    fn lowest_between(&self) -> Option<(usize, f64)> {
+    fn lowest_between(&self, s: &Swept<'_>) -> Option<(usize, f64)> {
         let low = |w: &[Node]| {
-            let way = travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel);
-            (0.5 * (w[0].low + w[1].low - way)).max(0.0)
+            let [a, b] = self.task.on;
+            if !s.path.bends(a, b) {
+                // The motion runs evenly between the two poses, which bound the way.
+                let way = travel_bound(&self.task.mbox, &w[0].rel, &w[1].rel);
+                return (0.5 * (w[0].low + w[1].low - way)).max(0.0);
+            }
+            if s.path.may_move(a, b) {
+                return 0.;
+            }
+            let way = (self.task.along(s.path, w[0].q, w[1].q)).map_or(f64::INFINITY, |t| t.travel);
+            // Every pose between is within the whole way of both ends, and the two ways to them add up to it.
+            let from_an_end = w[0].low.max(w[1].low) - way;
+            from_an_end.max(0.5 * (w[0].low + w[1].low - way)).max(0.0)
         };
         let mut best: Option<(usize, f64)> = None;
         for (k, w) in self.nodes.windows(2).enumerate() {
@@ -578,7 +597,7 @@ impl Pair {
         let mut vain = 0;
         for _ in 0..BETWEEN {
             let best = self.lowest().min(GAP_MM);
-            let Some((k, low)) = self.lowest_between() else {
+            let Some((k, low)) = self.lowest_between(s) else {
                 break;
             };
             if low >= best - GAIN_MM || vain == IN_VAIN || (!meshed && *left == 0) {
@@ -720,7 +739,7 @@ impl Pair {
         let meshed = self.meshes.is_some();
         let mut known = meshed || self.measure(desk, GAIN_MM, left);
         if known {
-            let near = |p: &Self| p.lowest_between().is_some_and(|(_, low)| low < NEAR_MM);
+            let near = |p: &Self| p.lowest_between(s).is_some_and(|(_, low)| low < NEAR_MM);
             if self.asked || near(self) {
                 self.look_between(desk, s, left);
             }
@@ -736,7 +755,7 @@ impl Pair {
             None
         };
         let least = self
-            .lowest_between()
+            .lowest_between(s)
             .map_or(self.lowest(), |(_, low)| low.min(self.lowest()));
         match told {
             _ if known && self.lowest() >= GAP_MM - SAME_MM => Nearest::Beyond {

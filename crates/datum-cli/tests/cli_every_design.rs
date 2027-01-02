@@ -79,9 +79,9 @@ const SHORTCUTS: [Shortcut; 5] = [
 ];
 
 /// Designs of which the reference says other gaps, by file name: without the collision meshes the kernel finds no distance for
-/// two pairs of `gear_differential` (`gap not measured`), and of several poses with the same gap it names another one. All
-/// other lines are compared.
-const OTHER_GAPS: [&str; 1] = ["gear_differential.datum"];
+/// two pairs of `gear_differential` (`gap not measured`), and of several poses with the same gap it names another one (as
+/// for the gears of `bevel_differential`, whose gap is the same at many turns). All other lines are compared.
+const OTHER_GAPS: [&str; 2] = ["gear_differential.datum", "bevel_differential.datum"];
 
 /// The designs left out. The fixture `chain_bend` takes ten minutes here: `bolted_chain`,
 /// `threaded_chain` and the example `stand_in_chain` are rides too, and `cli_ride.rs` simulates

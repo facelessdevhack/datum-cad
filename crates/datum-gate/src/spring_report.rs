@@ -66,7 +66,10 @@ pub fn check_roots(
     source: &SourceMap,
     mounting: Option<(&JointReport, &[(usize, InsertionOrder)])>,
 ) -> Checked {
-    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
+    if design.couples.is_empty()
+        && design.spring_sites.is_empty()
+        && !datum_core::spring_statics::requested(design)
+    {
         return NOTHING;
     }
     let orders = mounting.map(|(joints, gate)| Orders::new(design, roots, joints, gate));
@@ -334,13 +337,16 @@ pub fn measured_at_all(scoped: &Design, graph: &assembly::AssemblyGraph) -> bool
     } else {
         2
     };
-    graph.parts.len() >= least && datum_core::spring_statics::has_forces(scoped, graph)
+    graph.parts.len() >= least
+        && (datum_core::spring_statics::has_forces(scoped, graph)
+            || !datum_core::mechanism::couple::assumptions(scoped, graph).is_empty())
 }
 
 /// Whether a measured root has anything to report: its spring poses, its forces, its motion.
 fn has_report(scoped: &Design, springs: &SpringCollisionReport, motion: &MotionReport) -> bool {
     let settled = datum_core::spring_statics::requested(scoped);
-    !(springs.poses.is_empty()
+    !(scoped.couples.is_empty()
+        && springs.poses.is_empty()
         && springs.diagnostics.is_empty()
         && !motion.statics.applies()
         && motion.sweeps.is_empty()
@@ -515,7 +521,7 @@ impl RootReport<'_> {
             crate::report::line(format_args!("Springs in emitted pose #{}:", self.index + 1));
         }
         crate::print_teeth(self.scoped, self.graph, self.motion, source);
-        let ways = match self.motion.sweeps.is_empty() {
+        let ways = match self.motion.sweeps.is_empty() && self.scoped.couples.is_empty() {
             true => Vec::new(),
             false => crate::print_motion(self.scoped, self.graph, self.motion, self.emit),
         };
@@ -554,7 +560,10 @@ pub fn prefill_for(
     root: Option<ShapeId>,
     mounting: (&JointReport, &[(usize, InsertionOrder)]),
 ) -> Option<Prefill> {
-    if design.spring_sites.is_empty() && !datum_core::spring_statics::requested(design) {
+    if design.couples.is_empty()
+        && design.spring_sites.is_empty()
+        && !datum_core::spring_statics::requested(design)
+    {
         return None;
     }
     // `check_roots`'s roots, `several` and index (the first emit of the root).
@@ -673,6 +682,31 @@ pub fn prefill_from_assembly(a: Assembled<'_>, source: &SourceMap) {
         retention: retention.as_ref(),
     };
     p.unit.record_silently(|| report.report(source, p.several));
+}
+
+pub(crate) fn reaction_basis(
+    design: &Design,
+    site: datum_core::spring_statics::StopSiteId,
+) -> datum_core::basis::Basis {
+    use datum_core::basis::Basis;
+    if !design
+        .mech_joints
+        .iter()
+        .any(|m| m.assumption.is_some() || matches!(m.kind, datum_core::ir::MechKind::Motions(_)))
+    {
+        return Basis::Proven;
+    }
+    let mut basis = Basis::Proven;
+    let roots: Vec<_> = design
+        .scope_root
+        .into_iter()
+        .chain(design.manufacturing.assemblies.iter().copied())
+        .collect();
+    for graph in datum_core::joint::deliverable_graphs(design, &roots) {
+        let support = datum_core::retention::RetentionReport::default().support(design, &graph);
+        basis = basis.and(support.reaction(design, &graph, site));
+    }
+    basis
 }
 
 /// Print the build pose and certified travel using the same evidence in every command.
@@ -806,7 +840,7 @@ pub fn render(
                 continue;
             };
             swept = true;
-            let unit = if driver.kind.is_angular() {
+            let unit = if driver.kind.angular(sweep.component) {
                 "rad"
             } else {
                 "mm"
@@ -829,7 +863,7 @@ pub fn render(
                 said += &format!(
                     " | {evidence} gland height for {} #{}: {:.6}..{:.6} mm",
                     driver.kind.form(),
-                    sweep.joint,
+                    sweep.driver().number(design),
                     range.length[0],
                     range.length[1]
                 );
@@ -843,7 +877,7 @@ pub fn render(
             said += &format!(
                 " | {evidence} {metric} range for {} #{}: {min:.6} {effort_unit} at {} to {max:.6} {effort_unit} at {}",
                 driver.kind.form(),
-                sweep.joint,
+                sweep.driver().number(design),
                 coord(at_min),
                 coord(at_max)
             );
@@ -856,6 +890,10 @@ pub fn render(
     for stop in &motion.statics.stops {
         let mut said = String::new();
         let s = &stop.state;
+        let basis = reaction_basis(design, s.site);
+        if basis != datum_core::basis::Basis::Proven {
+            said += &format!("{} (if the listed supports hold) — ", basis.tag());
+        }
         let effort =
             if let Some(value) = s.reaction.value().filter(|_| stop.bearing == Status::Pass) {
                 format!("{value:.6} N")
@@ -883,7 +921,7 @@ pub fn render(
                 for bound in &sweep.statics {
                     if let StaticsRange::Stop { site, lower, upper } = bound {
                         if *site == s.site {
-                            said += &format!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} N over driver #{} [{:.6}, {:.6}]", sweep.driver().number(design), sweep.lo, sweep.hi);
                         }
                     }
                 }
@@ -892,14 +930,26 @@ pub fn render(
         crate::report::line(said);
     }
     if let Some(eq) = &motion.statics.equilibrium {
+        if eq.geared {
+            crate::report::line("Gear and rack statics ignore friction and worm self-locking.");
+        }
+        if eq.coupled {
+            crate::report::line(
+                "A `couple` carries force and torque without friction and without self-locking.",
+            );
+        }
         for d in &eq.drivers {
             let mut said = String::new();
             let unit = if d.rotational { "N·mm" } else { "N" };
-            let effort = d.effort.value().map_or_else(
-                || "indeterminate effort".to_string(),
-                |v| format!("{v:.6} {unit}"),
-            );
-            said += &format!("drive #{}: {effort}", d.joint);
+            use datum_core::spring_statics::Effort as Holding;
+            let effort = match d.effort {
+                Holding::Unique(v) => format!("{v:.6} {unit}"),
+                Holding::Sides([a, b]) => {
+                    format!("{a:.6} {unit} from lower s, {b:.6} {unit} from higher s")
+                }
+                Holding::Indeterminate => "indeterminate effort".to_string(),
+            };
+            said += &format!("drive #{}: {effort}", d.motion().number(design));
             for sweep in &motion.sweeps {
                 for bound in &sweep.statics {
                     if let StaticsRange::Drive {
@@ -909,7 +959,7 @@ pub fn render(
                     } = bound
                     {
                         if effort.joint == d.joint && effort.component == d.component {
-                            said += &format!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.joint, sweep.lo, sweep.hi);
+                            said += &format!(" | certified {lower:.6}..{upper:.6} {unit} over driver #{} [{:.6}, {:.6}]", sweep.driver().number(design), sweep.lo, sweep.hi);
                         }
                     }
                 }

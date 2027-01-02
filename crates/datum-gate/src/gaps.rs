@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use crate::report;
 use datum_core::discharge::Status;
 use datum_core::ir::Design;
-use datum_core::motion_check::{Nearest, PairGap, Shown, Sweep, GAP_MM, NEAR_MM, SAME_MM};
+use datum_core::motion_check::{gap_rank, Nearest, PairGap, Shown, Sweep, GAP_MM, NEAR_MM};
 
 mod way;
 
@@ -29,7 +29,7 @@ fn members(g: &PairGap) -> (usize, usize) {
 /// Where a pair with this gap (mm) stands in a list with the nearest first: of the same gap the
 /// first two parts.
 fn nearness(gap: f64, g: &PairGap) -> (i64, (usize, usize)) {
-    ((gap / SAME_MM).round() as i64, members(g))
+    (gap_rank(gap), members(g))
 }
 
 /// The two parts of a pair, and what was measured of them beside the parts as drawn.
@@ -125,8 +125,8 @@ impl<'s> Others<'s> {
 
     /// The lines under a sweep.
     pub fn print(&self, design: &Design, sweep: &Sweep, name: impl Fn(usize) -> String) {
-        let shown = Shown::of(design, sweep.joint);
-        let drive = crate::told::joint_name(design, sweep.joint);
+        let shown = Shown::of(design, sweep.driver().slot(design));
+        let drive = crate::told::joint_name(design, sweep.driver().slot(design));
         let text = |g: &PairGap| {
             let said = match g.nearest {
                 Nearest::Seen {

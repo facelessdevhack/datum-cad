@@ -14,17 +14,28 @@ pub struct Shown {
 impl Shown {
     pub fn of(design: &Design, joint: usize) -> Shown {
         Shown {
-            offset: crate::mechanism::shown_value(design, joint, 0.0),
-            angular: design
-                .mech_joints
-                .get(joint)
-                .is_some_and(|j| j.kind.is_angular()),
+            offset: crate::mechanism::shown_value(design, design.motion_ref(joint).joint, 0.0),
+            angular: design.motion_angular(joint),
         }
     }
 
     /// The value the report means, in mm or rad.
     pub fn value(self, q: f64) -> f64 {
         q + self.offset
+    }
+
+    /// Keep a narrow range or collision witness distinct from nearby poses.
+    pub fn witness(self, q: f64) -> String {
+        let (x, scale, suffix) = if self.angular {
+            (self.value(q).to_degrees(), 100., "°")
+        } else {
+            (self.value(q), 1000., "mm")
+        };
+        if (x - (x * scale).round() / scale).abs() <= 1e-9 {
+            return self.text(q);
+        }
+        let shown = format!("{x:.9}");
+        format!("{}{suffix}", shown.trim_end_matches('0'))
     }
 
     pub fn text(self, q: f64) -> String {

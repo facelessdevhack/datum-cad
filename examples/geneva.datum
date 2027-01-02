@@ -1,0 +1,47 @@
+// Four-slot Geneva, drawn halfway through an indexing stroke.
+// The crank turns about the origin. The wheel centre is (r sqrt(2), 0).
+struct Fit { d: Length }
+
+fn index_angle(t: Angle, r: Length) -> Angle {
+    let a = atan2(r * sin(t), r * sqrt(2) - r * cos(t));
+    if t <= 45deg { return -a; }
+    if t >= 315deg { return -90deg - a; }
+    return -45deg;
+}
+
+fn post(x: Length, z: Length, d: Length, h: Length) -> Solid {
+    return move(cylinder(d, h, datum_z()), x, 0mm, z);
+}
+
+fn geneva() -> Part {
+    let r = 10mm;
+    let d = r * sqrt(2);
+    let plate = move(box(36mm, 24mm, 3mm), -12mm, -12mm, -3mm);
+    let base = fuse(plate, post(0mm, -1mm, 2.5mm, 3.75mm),
+                    post(d, -1mm, 4.6mm, 3.5mm), post(d, 2mm, 2.5mm, 4.3mm));
+    let crank = fuse(cut(post(0mm, 0.35mm, 22.6mm, 2mm), post(0mm, 0mm, 3.3mm, 3mm)),
+                     post(r, 2mm, 1.2mm, 3.4mm));
+    let blank = cut(post(0mm, 2.9mm, 19.6mm, 3mm), post(0mm, 2mm, 3.3mm, 5mm));
+    let slot = move(box(8mm, 2.5mm, 5mm), 3mm, -1.25mm, 2mm);
+    let slots = [rotate(slot, 0, 0, 1, i * 90deg) for i in 0..4];
+    let wheel = move(cut(blank, union(..slots)), d, 0mm, 0mm);
+    let cap1 = post(0mm, 2.75mm, 4.6mm, 1.5mm);
+    let cap2 = post(d, 6.3mm, 4.6mm, 1.5mm);
+
+    let pin = Fit { d: 2.5mm };
+    let bore = Fit { d: 3.3mm };
+    let axle1 = post(0mm, 0mm, 2.5mm, 2.75mm);
+    let axle2 = post(d, 2.5mm, 2.5mm, 3.8mm);
+    let turn = pivot(provide(base.shaft, pin, axle1), provide(crank.eye, bore, axle1), 0deg, 360deg, 0deg);
+    let step = pivot(provide(base.axis, pin, axle2), provide(wheel.eye, bore, axle2), -90deg, 0deg);
+    glue(provide(base.end1, pin, axle1), provide(cap1.bottom, pin, axle1));
+    glue(provide(base.end2, pin, axle2), provide(cap2.bottom, pin, axle2));
+
+    couple(turn, step, [(i * 1deg, index_angle(i * 1deg, r)) for i in 0..361]);
+    return assembly(base, crank, wheel, cap1, cap2);
+}
+
+fn main() {
+    process fdm;
+    emit geneva();
+}

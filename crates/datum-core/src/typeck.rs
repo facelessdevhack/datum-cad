@@ -1004,6 +1004,10 @@ impl Checker {
     // -- expression typing --------------------------------------------------
 
     fn infer_expr(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
+        self.infer_at(expr, scope, false)
+    }
+
+    fn infer_at(&mut self, expr: &Expr, scope: &mut Scope, builtin_arg: bool) -> Type {
         // Bound native call-stack depth: a pathologically nested expression is a
         // compile error, never a stack-overflow crash.
         self.expr_depth += 1;
@@ -1018,12 +1022,12 @@ impl Checker {
             self.expr_depth -= 1;
             return Type::Error;
         }
-        let ty = self.infer_expr_inner(expr, scope);
+        let ty = self.infer_expr_inner(expr, scope, builtin_arg);
         self.expr_depth -= 1;
         ty
     }
 
-    fn infer_expr_inner(&mut self, expr: &Expr, scope: &mut Scope) -> Type {
+    fn infer_expr_inner(&mut self, expr: &Expr, scope: &mut Scope, builtin_arg: bool) -> Type {
         match expr {
             Expr::Number { unit, span, .. } => match dimension_of_suffix(unit) {
                 Some(dim) => Type::Scalar(dim),
@@ -1034,7 +1038,7 @@ impl Checker {
             },
             Expr::Int { .. } => Type::count(),
             Expr::Str { .. } => Type::Text,
-            Expr::Ident { name, span } => self.infer_ident(name, *span, scope),
+            Expr::Ident { name, span } => self.infer_ident(name, *span, scope, builtin_arg),
             Expr::Path {
                 module, name, span, ..
             } => self.infer_path(&module.node, module.span, &name.node, *span),
@@ -1270,7 +1274,7 @@ impl Checker {
         }
     }
 
-    fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope) -> Type {
+    fn infer_ident(&mut self, name: &str, span: Span, scope: &Scope, builtin_arg: bool) -> Type {
         if let Some(t) = scope.lookup(name) {
             return t.clone();
         }
@@ -1300,6 +1304,9 @@ impl Checker {
         }
         if crate::units::is_fit_class(name) {
             return Type::FitClass;
+        }
+        if builtin_arg && self.fns.contains_key(name) {
+            return Type::Function;
         }
         if let Some(modules) = self.contexts.get(name) {
             self.error(
@@ -1655,6 +1662,7 @@ impl Checker {
                 }
             },
             // A retained joint's features and attachment dimensions (W5).
+            Type::JointRef => Type::MotionRef,
             Type::Joint => match field_name {
                 "ball" | "socket" | "pin" | "barrel" | "peg" | "lock" | "tongue" | "seat"
                 | "slot" => Type::Solid,
@@ -1848,7 +1856,7 @@ impl Checker {
                     let delta = Type::Tuple(vec![Type::length(); 3]);
                     let turn =
                         Type::Tuple(vec![delta.clone(), Type::Tuple(vec![Type::angle(); 3])]);
-                    for (member, legs) in entries {
+                    for (i, (member, legs)) in entries.into_iter().enumerate() {
                         if let Expr::Spread { list, span } = member {
                             let ty = self.infer_expr(list, scope);
                             if !matches!(ty, Type::List(t) if t.assignable_to(&Type::Part)) {
@@ -1858,8 +1866,15 @@ impl Checker {
                                     "E0611",
                                 );
                             }
-                        } else if !self.infer_expr(member, scope).assignable_to(&Type::Part) {
-                            self.error_code("expected a solid or a part", member.span(), "E0611");
+                        } else {
+                            let ty = self.infer_expr(member, scope);
+                            let direct = i > 0 && legs.is_empty();
+                            let site = ty == Type::SpringSite;
+                            let chain =
+                                matches!(&ty, Type::List(t) if t.assignable_to(&Type::Part));
+                            if !(ty.assignable_to(&Type::Part) || direct && (site || chain)) {
+                                self.error_code("expected a part, a spring site or a chain list. The base and `way` need a part", member.span(), "E0611");
+                            }
                         }
                         for leg in legs {
                             let ty = self.infer_expr(&leg.value, scope);
@@ -1883,7 +1898,7 @@ impl Checker {
         // `[T]` for any `T`, which the fixed `Builtin` table can't express, so it
         // is handled inline. The single argument is inferred EXACTLY ONCE.
         if name == "len" {
-            let arg_ty = args.first().map(|a| self.infer_expr(&a.value, scope));
+            let arg_ty = args.first().map(|a| self.infer_at(&a.value, scope, true));
             // Type any further args (for their own diagnostics) without re-walking
             // the first.
             for a in args.iter().skip(1) {
@@ -2317,7 +2332,7 @@ impl Checker {
                 // compute `List(Solid).assignable_to(Solid)` → false → a spurious
                 // "expects `Solid`, found `[Solid]`" on every `assembly(..gears)`.
                 Expr::Spread { span, .. } => (Type::Error, *span),
-                _ => (self.infer_expr(&a.value, scope), a.value.span()),
+                _ => (self.infer_at(&a.value, scope, true), a.value.span()),
             })
             .collect()
     }
@@ -2382,6 +2397,16 @@ impl Checker {
             }
         }
 
+        if b.ret == Type::Motion && args.len() == 1 {
+            self.error_code(
+                format!("`{name}` takes no arguments or lo, hi and optionally at"),
+                span,
+                "E0635",
+            );
+        }
+        if name == "link" && (args.len() < 2 || lists.keys().any(|&i| i < 2)) {
+            self.error_code("`link` needs two faces before its motions", span, "E0635");
+        }
         let has_spread = args.iter().any(|a| matches!(a.value, Expr::Spread { .. }));
         let arity_ok = match (b.variadic_min, b.required) {
             (Some(_), _) if has_spread => true,
@@ -2433,6 +2458,12 @@ impl Checker {
                     ),
                     *aspan,
                 );
+                continue;
+            }
+            if i < 2
+                && matches!(name, "link" | "flexure_joint")
+                && matches!(at, Type::Solid | Type::Part)
+            {
                 continue;
             }
             // `rack_along`'s pitch point is `(x, y)` or `(x, y, z)` (z: along the tangent).
@@ -2528,7 +2559,7 @@ impl Checker {
                 let ty = if name == "obligation" && i == 0 {
                     self.obligation_type(&a.value, scope)
                 } else {
-                    self.infer_expr(&a.value, scope)
+                    self.infer_at(&a.value, scope, name == "couple" && i == 2)
                 };
                 (ty, a.value.span())
             })
@@ -2708,10 +2739,10 @@ impl Checker {
                     );
                 }
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`panel_mount` operands must be provided interfaces, found `{}`",
+                                "`panel_mount` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -2782,17 +2813,11 @@ impl Checker {
                 // Mechanism joints: two LOCATED provided interfaces, then (pivot: optional)
                 // the range `lo, hi` and the optional pose `at` — angles for a pivot,
                 // lengths for a slide / rail; a rest takes no numbers.
-                let (ok, takes) = match name {
-                    "pivot" => (
-                        matches!(arg_types.len(), 2 | 4 | 5),
-                        "2, 4 or 5 arguments (axle, hub[, lo, hi[, at]])",
-                    ),
-                    "rest" => (arg_types.len() == 2, "2 arguments (support, part)"),
-                    _ => (
-                        matches!(arg_types.len(), 4 | 5),
-                        "4 or 5 arguments (guide, carriage, lo, hi[, at])",
-                    ),
+                let Some(kind) = crate::ir::MechKind::pair_call(name) else {
+                    return Type::Error;
                 };
+                let table = kind.table();
+                let (ok, takes) = table.pair_arity(arg_types.len());
                 if !ok {
                     self.error_code(
                         format!("`{name}` takes {takes}, found {}", arg_types.len()),
@@ -2801,21 +2826,17 @@ impl Checker {
                     );
                 }
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`{name}` operands must be provided interfaces, found `{}`",
+                                "`{name}` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
                         );
                     }
                 }
-                let (want, unit) = if name == "pivot" {
-                    (Dimension::Angle, "an angle")
-                } else {
-                    (Dimension::Length, "a length")
-                };
+                let (want, unit) = table.pair_unit();
                 for (t, s) in arg_types.iter().skip(2) {
                     if !(matches!(t, Type::Error) || *t == Type::Scalar(want)) {
                         self.error_code(
@@ -2845,7 +2866,7 @@ impl Checker {
                     );
                 }
                 if let Some((t, s)) = arg_types.first() {
-                    if !matches!(t, Type::Solid | Type::Part | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error_code(
                             format!(
                                 "the first argument of `rail_along` is the track solid the path \
@@ -2858,10 +2879,10 @@ impl Checker {
                     }
                 }
                 if let Some((t, s)) = arg_types.get(1) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "the carriage of `rail_along` must be a provided interface, \
+                                "the carriage of `rail_along` must be a provided interface or placed solid, \
                                  found `{}`",
                                 t.display()
                             ),
@@ -2913,6 +2934,25 @@ impl Checker {
                     }
                 }
             }
+            "couple" => {
+                self.expect_arity(name, 3, &arg_types, span);
+                for (i, (ty, at)) in arg_types.iter().enumerate() {
+                    let ok = match i {
+                        0 | 1 => matches!(ty, Type::JointRef | Type::MotionRef),
+                        _ => matches!(ty, Type::Scalar(_) | Type::List(_) | Type::Function),
+                    };
+                    if !ok && !matches!(ty, Type::Error) {
+                        self.error_code(
+                            format!(
+                                "`couple(leader, follower, law)` takes two motions and a ratio, table or function, found `{}` at argument {}",
+                                ty.display(), i + 1
+                            ),
+                            *at,
+                            "E0645",
+                        );
+                    }
+                }
+            }
             "gear_drive" => {
                 self.expect_arity(name, 2, &arg_types, span);
                 for (t, s) in arg_types.iter().take(2) {
@@ -2932,10 +2972,10 @@ impl Checker {
                 self.expect_arity(name, 2, &arg_types, span);
                 // Both operands are provided (and, checked at eval, LOCATED) interfaces.
                 for (t, s) in arg_types.iter().take(2) {
-                    if !matches!(t, Type::Face | Type::Error) {
+                    if !matches!(t, Type::Face | Type::Solid | Type::Part | Type::Error) {
                         self.error(
                             format!(
-                                "`{name}` operands must be provided interfaces, found `{}`",
+                                "`{name}` operands must be provided interfaces or placed solids, found `{}`",
                                 t.display()
                             ),
                             *s,
@@ -3087,12 +3127,11 @@ impl Checker {
             }
             _ => unreachable!("is_reserved_callee gate is exhaustive"),
         }
-        // `provide(...)` returns the interface it registers (`let seat = provide(...);`),
-        // so a face that carries several LOCATED interfaces can name each one.
-        if name == "provide" {
-            return Type::Face;
+        match name {
+            "provide" => Type::Face,
+            "pivot" | "slide" | "rail" | "rail_along" | "rest" => Type::JointRef,
+            _ => Type::Unit,
         }
-        Type::Unit
     }
 
     /// Type-check a retained-joint builder (W5):
@@ -3842,69 +3881,74 @@ impl Scope {
 /// The forms added after user programs existed (the mechanism connectors and
 /// `reference`): a user function of the same name takes precedence over them.
 pub fn is_yielding_builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "way"
-            | "label"
-            | "text_profile"
-            | "text_width"
-            | "line_to"
-            | "path_line"
-            | "path_turn"
-            | "path_bend"
-            | "segment_path"
-            | "path_point"
-            | "arc_through"
-            | "outline_profile"
-            | "sector_profile"
-            | "screw"
-            | "turning"
-            | "pivot"
-            | "slide"
-            | "rail"
-            | "rail_along"
-            | "rack_drive"
-            | "gear_drive"
-            | "ring_gear"
-            | "rest"
-            | "attach"
-            | "reference"
-            | "place"
-            | "compression_spring"
-            | "extension_spring"
-            | "torsion_spring"
-            | "torsion_on"
-            | "spring_strip"
-            | "disc_spring"
-            | "wave_spring"
-            | "living_hinge"
-            | "flexure_joint"
-            | "printed_leaf"
-            | "printed_coil"
-            | "leaf_between"
-            | "spring_fem"
-            | "o_ring"
-            | "o_ring_gland"
-            | "spring_torque"
-            | "spring"
-            | "spring_rod"
-            | "spring_bore"
-            | "wire_tensile_strength"
-            | "spring_force"
-            | "spring_stop"
-            | "load"
-            | "stop_reaction"
-            | "drive_force"
-            | "drive_torque"
-            | "point_distance"
-            | "frame_angle"
-            | "backtrack"
-            | "dovetail_joint"
-            | "lap_dovetail"
-            | "contact"
-            | "tied"
-            | "joint_gap"
-    )
+    crate::joint_table::Motion::named(name).is_some()
+        || matches!(
+            name,
+            "way"
+                | "link"
+                | "assume"
+                | "couple"
+                | "label"
+                | "text_profile"
+                | "text_width"
+                | "line_to"
+                | "path_line"
+                | "path_turn"
+                | "path_bend"
+                | "segment_path"
+                | "path_point"
+                | "arc_through"
+                | "outline_profile"
+                | "sector_profile"
+                | "screw"
+                | "turning"
+                | "pivot"
+                | "slide"
+                | "rail"
+                | "rail_along"
+                | "rack_drive"
+                | "gear_drive"
+                | "ring_gear"
+                | "rest"
+                | "attach"
+                | "reference"
+                | "place"
+                | "compression_spring"
+                | "extension_spring"
+                | "torsion_spring"
+                | "torsion_on"
+                | "spring_strip"
+                | "disc_spring"
+                | "wave_spring"
+                | "living_hinge"
+                | "flexure_joint"
+                | "printed_leaf"
+                | "printed_coil"
+                | "leaf_between"
+                | "spring_fem"
+                | "o_ring"
+                | "o_ring_gland"
+                | "spring_torque"
+                | "spring"
+                | "spring_rod"
+                | "spring_bore"
+                | "wire_tensile_strength"
+                | "spring_force"
+                | "spring_stop"
+                | "load"
+                | "stop_reaction"
+                | "drive_force"
+                | "drive_torque"
+                | "point_distance"
+                | "frame_angle"
+                | "backtrack"
+                | "dovetail_joint"
+                | "lap_dovetail"
+                | "contact"
+                | "tied"
+                | "joint_gap"
+                | "always"
+        )
 }
 
 /// Whether `name` is a reserved contract form handled by [`Checker::check_reserved`].
@@ -3931,6 +3975,7 @@ fn is_reserved_callee(name: &str) -> bool {
             | "rail_along"
             | "rack_drive"
             | "gear_drive"
+            | "couple"
             | "rest"
             | "attach"
     )
@@ -4107,6 +4152,17 @@ fn builtin(name: &str) -> Option<Builtin> {
         required: None,
     };
     use crate::spring::SpringFamily;
+    if let Some(m) = crate::joint_table::Motion::named(name) {
+        let unit = if m.angular() {
+            Type::angle()
+        } else {
+            Type::length()
+        };
+        return Some(Builtin {
+            required: Some(0),
+            ..b(vec![unit; 3], Type::Motion)
+        });
+    }
     let length = Type::length;
     let force = Type::Scalar(Dimension::Force);
     let torque = Type::Scalar(Dimension::Torque);
@@ -4627,6 +4683,13 @@ fn builtin(name: &str) -> Option<Builtin> {
                 ],
                 Type::Solid,
             )
+        },
+        "assume" => b(vec![Type::JointRef, Type::Text], Type::JointRef),
+        "link" => Builtin {
+            params: vec![Type::Face, Type::Face, Type::Motion],
+            ret: Type::JointRef,
+            variadic_min: Some(2),
+            required: None,
         },
         "union" => Builtin {
             params: vec![Type::Solid],

@@ -21,8 +21,11 @@ pub struct SteppedPose {
 impl SteppedPose {
     /// The joints that are out of their range there, with their values.
     pub fn out_of_range(&self, design: &Design) -> Vec<(usize, f64)> {
-        (self.values.iter().zip(&design.mech_joints).enumerate())
-            .filter_map(|(k, (v, joint))| {
+        self.values
+            .iter()
+            .enumerate()
+            .filter_map(|(k, v)| {
+                let joint = design.motion_coordinate(k);
                 let v = (*v)?;
                 super::outside(v, joint.range?).then_some((k, v))
             })
@@ -41,17 +44,14 @@ pub struct NoPose {
 /// Said of a pose the loops allow and the forces do not.
 pub const NO_REST: &str = "the springs, stops and loads find no place to rest";
 
-/// What every joint that moves in a sweep passes through at its samples: `(joint, lowest, highest
-/// value)`. `running`: by sample and joint.
-pub(super) fn travels(running: &[Vec<Option<f64>>]) -> Vec<(usize, f64, f64)> {
-    let joints = running.iter().map(Vec::len).max().unwrap_or(0);
-    (0..joints)
-        .filter_map(|k| {
-            let values = running.iter().filter_map(|v| v.get(k).copied().flatten());
-            let (lo, hi) = values.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
-                (lo.min(v), hi.max(v))
-            });
-            (hi - lo > MOVES).then_some((k, lo, hi))
+/// (Joint, least and greatest value visited) for each moving joint.
+pub(super) fn travels(reached: &[Option<drives::Travel>]) -> Vec<(usize, f64, f64)> {
+    reached
+        .iter()
+        .enumerate()
+        .filter_map(|(k, t)| {
+            let t = t.as_ref()?;
+            (t.hi - t.lo > MOVES).then_some((k, t.lo, t.hi))
         })
         .collect()
 }
@@ -129,7 +129,7 @@ pub(super) fn even(
     if steps == 0 {
         return;
     }
-    let (joint, lo, hi) = (sweep.joint, sweep.lo, sweep.hi);
+    let (joint, lo, hi) = (sweep.driver().slot(design), sweep.lo, sweep.hi);
     let geared = crate::mechanism::geared_pivots(design, graph);
     let last = steps.saturating_sub(1).max(1);
     let qs: Vec<f64> = (0..steps)
@@ -153,7 +153,7 @@ pub(super) fn even(
     let values: Values = row.into_iter().map(|r| r.2).collect();
     let running =
         drives::running_values((design, &geared), joint, &at_values, &values, base_values);
-    sweep.travels = travels(&running);
+    sweep.travels = travels(&drives::visited(design, &running));
 
     let mut out: Vec<SteppedPose> = (qs.into_iter().zip(poses))
         .map(|(q, (placements, _))| SteppedPose {
@@ -180,9 +180,10 @@ pub(super) fn even(
 /// Why there is no pose at `q`, told in `sweep` too.
 fn not_found(design: &Design, sweep: &mut Sweep, q: f64, find: &Finder<'_>) -> NoPose {
     let mut beyond = Vec::new();
-    let (failed, open) = undecided::sorted_out(sweep.joint, (&[q], &[q]), &mut beyond, find.stop);
+    let (failed, open) =
+        undecided::sorted_out(sweep.driver(), (&[q], &[q]), &mut beyond, find.stop);
     if let Some(open) = open.into_iter().next() {
-        let shown = Shown::of(design, sweep.joint);
+        let shown = Shown::of(design, sweep.driver().slot(design));
         let why = open.text(|v| shown.text(v));
         let told = |u: &undecided::Undecided| u.why == open.why && u.from <= q && q <= u.to;
         if !sweep.undecided.iter().any(told) {
@@ -193,8 +194,11 @@ fn not_found(design: &Design, sweep: &mut Sweep, q: f64, find: &Finder<'_>) -> N
     if failed.is_empty() && !beyond.is_empty() {
         let out: Vec<String> = (beyond.iter())
             .map(|&(k, _, v)| {
-                let (kind, value) = (design.mech_joints[k].kind, Shown::of(design, k).text(v));
-                format!("{} #{k} would be out of its range, at {value}", kind.form())
+                let value = Shown::of(design, k).text(v);
+                format!(
+                    "{} would be out of its range, at {value}",
+                    design.motion_name(k)
+                )
             })
             .collect();
         for left in beyond {

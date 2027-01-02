@@ -22,7 +22,7 @@ pub(super) struct Limit<'a> {
     pub obligation: &'a Obligation,
     pub pred: &'a ObligationPredicate,
     /// The drive the effort is of; `None` for a stop's reaction.
-    pub drive: Option<usize>,
+    pub drive: Option<crate::ir::MotionRef>,
 }
 
 /// What the balance tells of the effort at one pose.
@@ -51,11 +51,16 @@ impl Limit<'_> {
                 Some(Effort::Within(stop.bounds, stop.reaction.value()))
             }
             _ => {
-                let mine = |d: &&crate::spring_statics::DriverEffort| {
-                    Some(d.joint) == self.drive && d.component == 0
-                };
+                let mine =
+                    |d: &&crate::spring_statics::DriverEffort| Some(d.motion()) == self.drive;
                 let drive = pose.drivers.iter().find(mine)?;
-                drive.effort.value().map(Effort::Value)
+                match drive.effort {
+                    crate::spring_statics::Effort::Sides(sides) => sides
+                        .into_iter()
+                        .map(Effort::Value)
+                        .max_by(|a, b| self.excess(*a).total_cmp(&self.excess(*b))),
+                    effort => effort.value().map(Effort::Value),
+                }
             }
         }
     }

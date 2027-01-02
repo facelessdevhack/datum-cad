@@ -429,6 +429,7 @@ fn pair_clear(
     meshes: &Meshes,
     budget: &Budget,
 ) -> Past {
+    let mut screw_separated = false;
     let speed = pa.speed(a.1) + pb.speed(b.1);
     let mut intervals = vec![(0.0_f64, 1.0_f64, 0)];
     for _ in 0..MAX_INTERVALS {
@@ -448,6 +449,51 @@ fn pair_clear(
             let (am, bm) = (am.moved(&at), bm.moved(&bt));
             if !budget.take(1, (a.0, b.0), meshes) {
                 return Past::Blocked;
+            }
+            if pa.screw && pb.speed(b.1) == 0.0 && depth <= 6 {
+                use crate::collide::turning::{advancing_gap, Turning};
+                let moving = Turning {
+                    at: add(pa.pivot, add(pa.offset, scale(pa.travel, t))),
+                    by: scale(pa.axis, pa.sweep),
+                };
+                let fixed = Turning {
+                    at: [0.0; 3],
+                    by: [0.0; 3],
+                };
+                let half = (hi - lo) * 0.5;
+                if advancing_gap(
+                    (&am, &bm),
+                    [moving, fixed],
+                    pa.travel,
+                    half,
+                    (MARGIN, 2.0 * MARGIN),
+                )
+                .is_some()
+                {
+                    // A bound on the surfaces needs one disjoint pose
+                    // as well, to exclude containment along the leg.
+                    if !screw_separated {
+                        if !budget.take(KERNEL_WORK, (a.0, b.0), meshes) {
+                            return Past::Blocked;
+                        }
+                        let mark = backend.arena_mark();
+                        let apart = crate::mechanism::place(backend, a.0, &at)
+                            .and_then(|x| backend.separation_exceeds(x, b.0, MARGIN));
+                        if backend.arena_truncate(mark).is_err() {
+                            return Past::Unknown;
+                        }
+                        match apart {
+                            Ok(true) => screw_separated = true,
+                            Ok(false) => return Past::Blocked,
+                            Err(_) => return Past::Unknown,
+                        }
+                    }
+                    continue;
+                }
+                if depth < 6 {
+                    intervals.extend([(t, hi, depth + 1), (lo, t, depth + 1)]);
+                    continue;
+                }
             }
             match judge_quick(&am, &bm, 0.0, reach + 0.1) {
                 Quick::Done(Verdict::Apart(gap)) if gap > reach => continue,
@@ -1001,6 +1047,7 @@ impl Search<'_> {
 #[derive(Clone, Copy, Debug, Default)]
 pub(super) struct Stop {
     pub other: Option<Handle>,
+    pub spring_envelope: bool,
     pub leg: usize,
     pub distance: f64,
     pub blocked: bool,
@@ -1185,9 +1232,12 @@ impl Search<'_> {
                     return Err(stop);
                 };
                 let mut best = 1.;
-                for fixed in self.fixed {
+                // Isolate spring bounds from the individual rigid bodies when locating a stop.
+                let springs = (!self.envelopes.is_empty()).then_some(None);
+                for fixed in self.fixed.iter().map(Some).chain(springs) {
                     let one = Search {
-                        fixed: std::slice::from_ref(fixed),
+                        fixed: fixed.map_or(&[][..], std::slice::from_ref),
+                        envelopes: if fixed.is_none() { self.envelopes } else { &[] },
                         ..*self
                     };
                     if one.stated_interval(backend, prior, b, &meshes) {
@@ -1217,10 +1267,11 @@ impl Search<'_> {
                         }
                     }
                     if lo < best || !stop.blocked {
-                        let hit = self.witnessed(backend, leg, hi, fixed.0);
+                        let hit = fixed.is_some_and(|f| self.witnessed(backend, leg, hi, f.0));
                         if hit || (!stop.blocked && lo < best) {
                             best = lo;
-                            stop.other = Some(fixed.0);
+                            stop.other = fixed.map(|f| f.0);
+                            stop.spring_envelope = fixed.is_none();
                             stop.distance = distance + lo * length;
                             stop.blocked = hit;
                         }

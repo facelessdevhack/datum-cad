@@ -111,8 +111,15 @@ same members. For example, a hub inside `unit` appears as `unit/hub`.
   heads. `exclude=` takes the `.name` of each body whose `.joins` has `"lid"`.
 - **Hits on screws.** They are not in `.failed_pairs` but in `.bolt_hardware`, `.nuts` and `.washers`. Ask `.passed`, and print
   `.rendered`, which has them all.
-- **What export proves.** `export_parts` refuses what `datum export` refuses (joints, springs, forces, places) and writes nothing
-  then; an undecided proof passes with `allow_indeterminate=True`. It asks for no collisions: `assert` the `check_assembly()` first.
+- **What export proves.** `export_parts` runs the same pre-write checks as `datum export`.
+  Use `proven=True` with `export_parts`, `export_step`, `export_stl` or `export_fusion`
+  or set `proven = true` under `[check]` in
+  `datum.toml` to refuse open points before any files change. An assumption needs a reason.
+  `d.check().rendered` lists the holds known from source. `d.check_assembly().rendered`
+  covers every emitted machine and includes the measured play of links. A retention claim,
+  motion sweep, insertion order or calculated requirement has a `basis` of `proven`, `tested`
+  or `assumed`. A calculation whose basis is unknown has `None`.
+  Use `check_assembly()` for the full assembly checks.
 - **Speed.** A `Design` keeps what it has built: ask one object many questions. For each position of a machine give one `move=`
   with the place or angle of every part that moves, instead of a function that builds the machine again as it stands there.
   Many sizes run side by side in a `ThreadPoolExecutor`; many positions of one `Design` do not.

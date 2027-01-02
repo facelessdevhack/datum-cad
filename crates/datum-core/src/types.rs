@@ -15,6 +15,8 @@ pub enum Type {
     /// A dimensioned scalar: `Length`, `Angle`, `Count`, `Force`, `Stress`, … or
     /// any derived dimension (`N·mm/rad`) — see [`crate::units`].
     Scalar(Dimension),
+    /// A named design function, only in a direct builtin argument position.
+    Function,
     /// A boolean (the result of a comparison; argument to require/ensure).
     Bool,
     /// A finite parametric surface face. Stitch or thicken it to produce a solid.
@@ -101,6 +103,9 @@ pub enum Type {
     /// (`j.mover_top`, `j.receiver_bottom`, `j.receiver_width` — `Length`s).
     /// Annotatable as `Joint` (`fn link(j: Joint) -> Solid`).
     Joint,
+    Motion,
+    JointRef,
+    MotionRef,
     /// A DOVETAIL spec: the result of `dovetail_joint(...)` — its fields are the two
     /// features (`d.tail`, `d.socket`: `Solid`s in the builder frame) and its sizes.
     /// Annotatable as `Dovetail` (`fn half(d: Dovetail) -> Solid`).
@@ -212,6 +217,9 @@ impl Type {
             "SpringGuide" => Some(Type::SpringGuide),
             // A retained-joint spec (`fn link(j: Joint)`).
             "Joint" => Some(Type::Joint),
+            "Motion" => Some(Type::Motion),
+            "JointRef" => Some(Type::JointRef),
+            "MotionRef" => Some(Type::MotionRef),
             // A dovetail spec (`fn half(d: Dovetail)`).
             "Dovetail" => Some(Type::Dovetail),
             // FEM load cases (W4b), annotatable so a helper can build one.
@@ -256,6 +264,7 @@ impl Type {
             // `StandardPart` (a purchased norm part) is also a `Part`.
             (Type::Solid, Type::Part) | (Type::KnownSpring(_), Type::Spring) => true,
             (Type::StandardPart, Type::Part) => true,
+            (Type::JointRef, Type::MotionRef) => true,
             // Covariant in the element under the SAME assignability rule, so
             // `[Solid]` -> `[Part]` and `[Count]` -> `[Dimensionless]` compose
             // element-wise. SOUND because v2 lists are IMMUTABLE and
@@ -280,6 +289,7 @@ impl Type {
     pub fn display(&self) -> String {
         match self {
             Type::Scalar(d) => d.type_name().to_string(),
+            Type::Function => "function".to_string(),
             Type::Bool => "Bool".to_string(),
             Type::Solid => "Solid".to_string(),
             Type::Part => "Part".to_string(),
@@ -302,6 +312,9 @@ impl Type {
             Type::StopSite => "StopSite".to_string(),
             Type::SpringGuide => "SpringGuide".to_string(),
             Type::Joint => "Joint".to_string(),
+            Type::Motion => "Motion".to_string(),
+            Type::JointRef => "JointRef".to_string(),
+            Type::MotionRef => "MotionRef".to_string(),
             Type::Dovetail => "Dovetail".to_string(),
             Type::StandardPart => "StandardPart".to_string(),
             Type::Fixture => "Fixture".to_string(),

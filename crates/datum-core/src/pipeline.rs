@@ -348,6 +348,12 @@ fn check_evaluated_design_inner(
         let mut owners = std::collections::BTreeSet::new();
         for &root in &roots {
             let graph = crate::assembly::build_graph_for(design, root);
+            if let Some(shape) = design.shapes.get(root.0) {
+                if let Err((why, at)) = crate::insertion::validate_steps(design, &graph, shape.span)
+                {
+                    diagnostics.push(Diagnostic::error(why, at).with_code("E0616"));
+                }
+            }
             for &id in &graph.groups {
                 let order = design.stated_orders.iter().find(|o| o.root == id);
                 if order.is_none() {
@@ -491,10 +497,7 @@ fn check_evaluated_design_inner(
                 diagnostics.push(d);
             }
         }
-        let geared = |g| crate::spring_statics::geared_diagnostic(design, g);
-        let geared: Vec<_> = emitted_graphs.iter().filter_map(geared).collect();
-        let split = crate::mechanism::gears::split_diagnostics(design, emitted_graphs);
-        for d in split.into_iter().chain(geared) {
+        for d in crate::mechanism::gears::split_diagnostics(design, emitted_graphs) {
             if !diagnostics.contains(&d) {
                 diagnostics.push(d);
             }
@@ -1141,15 +1144,19 @@ fn joint_stands(
         crate::mechanism::PoseSolution,
     )],
 ) -> Vec<Option<f64>> {
-    let mut stands = vec![None; design.mech_joints.len()];
+    let mut stands = vec![None; design.slot_count()];
     for g in machines {
         let solved = stand.iter().find(|(of, _)| *of == g);
         let joints =
             (g.edges.iter()).filter_map(|e| design.connectors.get(e.connector)?.kind.mech_joint());
         for j in joints {
-            let drawn = || design.mech_joints[j].at.unwrap_or(0.0);
-            let coords = solved.and_then(|(_, pose)| pose.coords.get(j)?.first().copied());
-            stands[j] = stands[j].or_else(|| Some(coords.unwrap_or_else(drawn)));
+            for slot in design.motion_slots(j) {
+                let motion = design.motion_ref(slot);
+                let drawn = || design.motion_coordinate(slot).at.unwrap_or(0.0);
+                let coords =
+                    solved.and_then(|(_, pose)| pose.coords.get(j)?.get(motion.component).copied());
+                stands[slot].get_or_insert_with(|| coords.unwrap_or_else(drawn));
+            }
         }
     }
     stands

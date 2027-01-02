@@ -74,6 +74,33 @@ other, origin and axes. A joint turns about, or travels along, the mark's `+Z`: 
   the loop closed, not stretched out flat.
 - **Play:** draw it: in FDM a bore 0.6 mm wider than its pin (`W0770`), the pin in its middle. **Springs:** `datum help 9.6`.
 
+A joint call also returns a `JointRef`. For example, bind the rail above with
+`let j = rail(guide, hub, 0mm, 33mm, 0mm);` and refer to its travel as `j.slide_z` (a
+`MotionRef`). A pivot has `turn_z`. A rest has `slide_x`, `slide_y` and `turn_z`.
+
+### A joint of your own
+
+Use two located faces or pass the actual placed solids as in
+`pivot(shaft, bore, -30deg, 30deg)`. A placed solid must belong to exactly one part.
+
+`link(a, b)` holds all six directions. Add `slide_x()`, `slide_y()`, `slide_z()`,
+`turn_x()`, `turn_y()` or `turn_z()` to free directions in the first frame.
+For a driver, give two lengths or angles and a position, as in
+`link(a, b, slide_x(0mm, 40mm, 5mm))`. In a loop, leave the position out to
+let the other joints decide it. Each direction occurs at most once. Two links
+may together fix a pose that neither could place alone. A push includes fitted
+screws, nuts and washers and tries combinations of the drives as well.
+
+[The scissor lift](../examples/scissor_lift.datum) imports `std/links` and calls
+`links::pin_slot(slot, pin, lo, hi)`. Its `link` holds only across the slot (Y).
+The pin slides along X between the two limits. Other joints set its depth and turns. The
+finished parts must stop a 2 mm push both ways at each sampled pose. A pin
+engaged by only 0.1 mm can pass even if another joint has 0.5 mm of lift.
+
+An external hold needs a reason, as in `assume(link(a,b), "a magnet holds it")`.
+The last lines list what is TESTED or ASSUMED. Use `--proven` to refuse either
+and anything NOT CHECKED. See LANGUAGE.md §9.5.
+
 ## Give the mounting order
 
 In the lift above you can use `assembly(base, steps: [table, cap])`. Give the base once,
@@ -82,9 +109,42 @@ then each member in the order you put it on. For a corner, write
 outside the machine. The last reaches the seat or the start of the joint's own motion.
 
 An assembly inside the list goes together on the bench and goes in as a unit.
-See [stated_steps.datum](../examples/stated_steps.datum). For a machine with springs or
-a chain, leave out `steps:`. The search runs by default. `datum assembly --no-order` can
+See [stated_steps.datum](../examples/stated_steps.datum).
+Name the value returned by `spring(...)` and put it immediately before the closing part.
+In `assembly(base, steps: [left, right, lid, clamp])`, the lid presses both springs
+and stays held until the clamp takes the load.
+For a ride, use `assembly(track, steps: [post, links, cover])` where `links` is the
+list given to `ride`. The chain enters and closes before the cover goes on.
+
+The search runs by default. `datum assembly --no-order` can
 skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` lines.
+
+## Drive one motion with another
+
+Use `couple(turn, travel, 8mm / 360deg);` to advance a rail 8 mm per turn.
+With `std/links`, write `links::leadscrew(turn, travel, 8mm);` for the same motion.
+On a joint with several motions, name the coordinate, as in `couple(j.turn_z, travel, 8mm / 360deg);`.
+[The cam follower](../examples/cam_follower.datum) uses a table to prescribe a 3 mm stroke.
+For a rise, a rest and a return, use
+`couple(cam.turn_z, lifter.slide_z, [(0deg, 0mm), (90deg, 12mm), (180deg, 12mm), (360deg, 0mm)]);`.
+The straight segments meet at corners. Set the pose on the leader.
+For a continuous cam, define `fn lift(a: Angle) -> Length { return 10mm * (1 - cos(a)); }`
+and write `couple(cam.turn_z, lifter.slide_z, lift);`. Give the lifter 20 mm of travel.
+Choose a ratio for constant speed, a table for measured positions or straight pieces,
+and a function to follow a formula exactly. A function can have a dwell if both
+branches meet. See `datum help couple` and [the four-slot Geneva drive](../examples/geneva.datum).
+The motion is **ASSUMED**. The follower's range still limits travel, and a collision still fails.
+A pinion can pull a rack whose travel leads another motion. A couple can also
+turn the pinion that pulls the rack. Keep the `at` on the independent driver.
+Give the leader a range. A leader whose travel cannot be swept leaves the result
+INDETERMINATE. Dragging uses the slope at the pose. A flat stretch holds still.
+A unique monotone branch can be dragged even from zero slope. A function may have
+defaulted parameters after the leader coordinate. For a load, multiply by each
+signed slope at the pose along the chain of functions, tables and ratios. Gears and
+racks in the same train count too: 100 N on a nut of 8 mm per turn behind a 2:1 gear
+pair needs 0.0637 N·m on the faster shaft. Friction and self-locking do not count.
+Fusion export holds the follower at the solved pose
+and warns about the lost motion (`W0920`). Use `--strict` to refuse that export.
 
 ## Say what it must do
 
@@ -107,6 +167,16 @@ skip an unstated order when no joint needs that proof. Read the `NOT CHECKED` li
 - **Force:** `drive_force(guide, hub)`, `drive_torque(axle, hub)` against `load(tip, (0N, 0N, -5N));`, signed: ask `<= 6N` and
   `>= -6N` (a torque: `6N * 50mm`). Beside a `load` or a spring places are undecided: `emit` the loaded machine by itself. If the drive turns or moves a
   linkage, a right design ends in exit `3` with `W0830`: measured at hundreds of poses, not between.
+
+### Which torque does my motor need?
+
+Put the range and `at` on the motor pivot and use `drive_torque(axle, hub)`.
+Leave the other shaft free and apply its load with `load`. A 20-tooth motor gear
+holding a 60-tooth gear against +300 N·mm needs +100 N·mm. On a rack, set `at`
+on the pinion or the carriage and ask for the torque at the pinion pivot. On a straight rack
+10 N at a 5 mm pitch radius takes 50 N·mm. Where a straight rack meets a bend,
+size the motor for both reported torques. Allow separately for friction.
+The calculation gives no credit for a self-locking worm.
 
 ## One command
 

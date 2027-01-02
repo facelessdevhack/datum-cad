@@ -617,7 +617,7 @@ fn the_hinge_cannot_be_pasted_as_steps() {
     let (code, text) = run("hinge", source, &["--no-order", "--brief"]);
     assert_eq!(code, Some(0), "{text}");
     assert!(
-        text.contains("a spring cannot be written in `steps:` yet")
+        text.contains("a living hinge is printed with both halves")
             && !text.contains("steps: [")
             && !text.contains("NOT CHECKED: mounting order"),
         "{text}"
@@ -702,4 +702,162 @@ fn the_tab_hits_the_guard_only_at_the_thread_entry_angle() {
     );
     let (code, text) = run("tab", &src.replace("17mm,12.5mm", "1mm,12.5mm"), &[]);
     assert_eq!(code, Some(0), "{text}");
+}
+
+fn with_disc(body: &str) -> String {
+    include_str!("../../../examples/disc_spring.datum").replace("return assembly(base, lid);", body)
+}
+
+#[test]
+fn the_spring_order_survives_relisting_each_copy() {
+    let source = with_disc(
+        "let tag=move(box(2mm,2mm,2mm),20mm,0mm,-5mm);
+         let pad=move(box(2mm,2mm,2mm),20mm,0mm,-7mm);
+         glue(provide(tag.p,Seat {d:1mm},origin), provide(pad.t,Seat {d:1mm},origin));
+         let foot=move(union(tag,pad),1mm,0mm,0mm);
+         glue(provide(base.t,Seat {d:1mm},origin),provide(foot.f,Seat {d:1mm},origin));
+         return assembly(base,steps:[bias,lid,foot]);",
+    )
+    .replace(
+        "emit spring_fixture();",
+        "let first=spring_fixture(); let second=spring_fixture(); emit first; emit second;",
+    );
+    for flags in [&[][..], &["--no-order"]] {
+        let (code, text) = run("disc-copies", &source, flags);
+        assert_eq!(code, Some(0), "{text}");
+        for site in [0, 1] {
+            assert!(text.contains(&format!("Seat spring #{site}")), "{text}");
+        }
+        assert!(
+            !text.contains("steps:") && !text.contains("NOT CHECKED: mounting order"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn skipping_search_still_installs_a_spring() {
+    for source in [
+        with_disc("return assembly(base, lid);"),
+        with_disc("return assembly(base,steps:[bias,lid]);"),
+    ] {
+        let (code, ordinary) = run("disc-order", &source, &[]);
+        let (skipped, text) = run("disc-order", &source, &["--no-order"]);
+        assert_eq!(code, Some(0), "{ordinary}");
+        assert_eq!(skipped, code, "{text}");
+        assert!(
+            text.contains("Seat spring #0") && !text.contains("NOT CHECKED: mounting order"),
+            "{text}"
+        );
+    }
+}
+
+fn disc_tab(shape: &str, leg: &str) -> String {
+    with_disc(&format!(
+        "let tab={shape};
+        glue(provide(base.t,Seat {{d:1mm}},origin),provide(tab.b,Seat {{d:1mm}},origin));
+        return assembly(base,steps:[bias,lid,way(tab,{leg})]);"
+    ))
+}
+
+#[test]
+fn a_turn_past_a_spring_uses_the_moving_centre() {
+    // The 2 mm cube centred on (39,6,1) turns about Z as it comes down.
+    let src = disc_tab(
+        "move(box(2mm,2mm,2mm),38mm,5mm,0mm)",
+        "((0mm,0mm,-5mm),(0deg,0deg,90deg))",
+    );
+    let (code, text) = run("disc-turn", &src, &[]);
+    assert_eq!(code, Some(0), "{text}");
+    assert!(
+        text.contains("through (39.000000, 6.000000, 1.000000)")
+            && text.contains("90.000000° about (0.000000, 0.000000, -1.000000)"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_spring_box_is_not_a_measured_overlap() {
+    // The tab crosses the spring box between the two seats. At x=0 it
+    // leaves 18 mm to the post and at least 0.5 mm to each rigid seat.
+    let src = disc_tab("move(box(1mm,1mm,0.5mm),0mm,38mm,0.5mm)", "(0mm,40mm,0mm)");
+    let (code, text) = run("disc-envelope", &src, &[]);
+    assert!(
+        code == Some(3)
+            && text.contains("step 3")
+            && text.contains("spring envelope")
+            && !text.contains("E0615"),
+        "{text}"
+    );
+    let hit = src.replace("0mm,38mm,0.5mm", "20mm,38mm,0.5mm");
+    let (code, text) = run("disc-hit", &hit, &[]);
+    assert!(
+        code == Some(1) && text.contains("step 3") && text.contains("E0615"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_spring_suggestion_needs_a_base_and_a_site_in_scope() {
+    for (src, why) in [
+        (
+            with_disc("let parts=[base,lid]; return assembly(..parts);"),
+            "base",
+        ),
+        (
+            with_disc("return assembly(base,lid);")
+                .replace("let bias = spring", "spring")
+                .replace("obligation(spring_force(bias) >= 1000N, fdm);", ""),
+            "binding",
+        ),
+    ] {
+        let (code, text) = run("disc-source", &src, &[]);
+        assert_eq!(code, Some(0), "{text}");
+        assert!(
+            !text.contains("steps: [")
+                && text
+                    .lines()
+                    .any(|l| l.starts_with("steps: cannot express") && l.contains(why)),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn the_bench_bolts_stay_in_after_a_spring_is_loaded() {
+    // At x=60 and 72 the screw heads project above the plate from z=15 to 18.5.
+    let disc = include_str!("../../../examples/disc_spring.datum")
+        .split_once("let floor =")
+        .expect("floor")
+        .1
+        .split_once("    obligation(")
+        .expect("spring")
+        .0
+        .replace("base", "stand")
+        .replace("lid", "cap");
+    let source = cartridge(
+        false,
+        &format!(
+            "let gap=1.5mm; let floor ={disc}
+        let off=move(origin,60mm,0mm,0mm);
+        glue(provide(stand.s,Seat {{d:1mm}},off),provide(base.s,Seat {{d:1mm}},origin));
+        let slider=move(box(2mm,2mm,2mm),85mm,-1mm,16mm);
+        glue(provide(stand.t,Seat {{d:1mm}},origin),provide(slider.s,Seat {{d:1mm}},origin));
+        let head=assembly(base,steps:[plate]);
+        emit assembly(stand,steps:[bias,cap,head,way(slider,(40mm,0mm,0mm))]);"
+        ),
+    );
+    let (code, text) = run("disc-bolts", &source, &[]);
+    assert!(
+        code == Some(1) && text.contains("E0615") && text.contains("step 4") && text.contains("M3"),
+        "{text}"
+    );
+    let clear = source.replace("-1mm,16mm", "-1mm,20mm");
+    let (code, text) = run("disc-bolts", &clear, &["--no-order"]);
+    assert_eq!(code, Some(0), "{text}");
+    let bolts = text.find("Put in 2 x").expect("both bolts");
+    assert!(
+        bolts < text.find("as one unit").expect("group arrives"),
+        "{text}"
+    );
 }

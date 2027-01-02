@@ -789,6 +789,16 @@ pub(crate) fn sweep(
     statics: &[Body],
     d: [f64; 3],
 ) -> Status {
+    sweep_hit(backend, moving, statics, d).0
+}
+
+/// The verdict and the index of the first static body hit on the measured sweep.
+fn sweep_hit(
+    backend: &mut impl GeometryBackend,
+    moving: &[Body],
+    statics: &[Body],
+    d: [f64; 3],
+) -> (Status, Option<usize>) {
     let all: Vec<Option<BBox>> = moving.iter().chain(statics).map(|x| x.bounds).collect();
     let mut st = Status::Pass;
     for m in moving {
@@ -817,11 +827,11 @@ pub(crate) fn sweep(
             }
             st = crate::joint::worst(st, s);
             if st == Status::Fail {
-                return st;
+                return (st, Some(si));
             }
         }
     }
-    st
+    (st, None)
 }
 
 /// Prove every ride's chain assembly (see the module docs), lowering nothing: `placements`
@@ -1783,9 +1793,11 @@ fn check_one(
     // drop-in direction), against the structure (every non-chain member) at the build pose.
     let chain_set: Vec<usize> = (0..n).flat_map(group).collect();
     let mut statics: Vec<Body> = Vec::new();
+    let mut owners = Vec::new();
     for m in (0..graph.parts.len()).filter(|m| !chain_set.contains(m)) {
         let there = fitted.of(graph, m).into_iter().flatten();
         statics.extend(there.map(|b| Body::of(backend, b)));
+        owners.resize(statics.len(), m);
     }
     let mut lay_in = Vec::new();
     let mut ways = Vec::new();
@@ -1833,7 +1845,10 @@ fn check_one(
             }
             moving.extend(there);
         }
-        let st = sweep(backend, &moving, &statics, up);
+        let (st, hit) = sweep_hit(backend, &moving, &statics, up);
+        let hit = hit
+            .and_then(|i| owners.get(i))
+            .filter(|_| crate::insertion::has_stated_order(design, graph));
         let still = statics.iter().map(|b| b.bounds);
         let all: Vec<Option<BBox>> = boxes.iter().copied().chain(still).collect();
         ways.push(LinkWay {
@@ -1850,6 +1865,11 @@ fn check_one(
             status: st,
             detail: match st {
                 Status::Pass => format!("drops into the track {along}, clear of the structure"),
+                Status::Fail if hit.is_some() => {
+                    let names = crate::assembly::member_display_names(design, graph);
+                    let who = hit.map(|&m| member_name(&names, m)).unwrap_or_default();
+                    format!("lowered {along} it collides with {who} on the way in")
+                }
                 Status::Fail => format!(
                     "lowered {along} it collides with the structure (the track's channel / \
                      posts / wheels) on the way in{}",

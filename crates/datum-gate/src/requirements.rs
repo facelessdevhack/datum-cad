@@ -93,6 +93,7 @@ pub fn place_record(design: &Design, source: &SourceMap, r: &ObligationResult) {
     });
     let value = json!({
         "requirement": r.description,
+        "basis": requirement_basis(design,r).name(),
         "assembly_number": found.emit,
         "status": status(r.status),
         "reason": (r.status != Status::Pass).then_some(&r.detail),
@@ -118,7 +119,7 @@ pub fn print_obligation_results(
 ) {
     // Render each obligation result as a localized diagnostic (caret at the
     // predicate). A hard FAIL is an error, indeterminate a warning, pass a note.
-    let diags = obligation_diagnostics(report);
+    let diags = obligation_diagnostics(design, report);
     report::diagnostics(&diags, source);
 
     // A deterministic, machine-readable per-obligation summary on stdout.
@@ -135,7 +136,9 @@ pub fn print_obligation_results(
             Some(o) if !ways.is_empty() => gaps::Way::under(ways, o),
             _ => Vec::new(),
         };
-        report::requirement(r, text, gaps::Way::records(&on_the_way));
+        let mut basis = on_the_way.iter().map(|w| w.basis).max().unwrap_or_default();
+        basis = basis.and(requirement_basis(design, r));
+        report::requirement(r, text, gaps::Way::records(&on_the_way), basis);
         for line in gaps::Way::lines(&on_the_way) {
             report::line(format_args!("  gap: {line}"));
         }
@@ -156,12 +159,71 @@ pub fn print_obligation_results(
             format!("; as built{but}, with {at}")
         })
     ));
-    for point in report
+    report::open(&open_points(report));
+}
+
+pub fn open_points(
+    report: &datum_core::discharge::DischargeReport,
+) -> Vec<datum_core::basis::OpenPoint> {
+    report
         .results
         .iter()
-        .filter_map(|r| r.computed.as_ref()?.open.as_ref())
+        .filter_map(|r| r.computed.as_ref()?.open.clone())
+        .collect()
+}
+
+pub fn requirement_basis(design: &Design, r: &ObligationResult) -> datum_core::basis::Basis {
+    let basis = r
+        .computed
+        .as_ref()
+        .and_then(|c| c.basis)
+        .unwrap_or_default();
+    let mut basis = basis;
+    if !design.couples.is_empty() {
+        let measured = design.obligations.iter().filter(|o| {
+            !o.always()
+                && (o.span == r.span
+                    || o.measurements().any(|p| {
+                        p.span == r.span
+                            || p.metric
+                                .position()
+                                .is_some_and(|id| r.metric.and_then(Metric::position) == Some(id))
+                    }))
+        });
+        for obligation in measured {
+            for &root in &design.manufacturing.assemblies {
+                let graph = datum_core::assembly::build_graph_for(design, root);
+                if datum_core::mechanism::couple::in_assembly(design, &graph)
+                    .next()
+                    .is_none()
+                {
+                    continue;
+                }
+                let support =
+                    datum_core::retention::RetentionReport::default().support(design, &graph);
+                for p in obligation.measurements() {
+                    basis = basis.and(support.measurement(design, &graph, p));
+                }
+            }
+        }
+    }
+    basis.and(match r.metric {
+        Some(datum_core::ir::Metric::StopReaction(site)) => {
+            crate::spring_report::reaction_basis(design, site)
+        }
+        _ => datum_core::basis::Basis::Proven,
+    })
+}
+
+/// No basis is claimed for a calculation without a measurement.
+pub fn basis_name(r: &ObligationResult, basis: datum_core::basis::Basis) -> Option<&'static str> {
+    if r.status != Status::Pass
+        && basis == datum_core::basis::Basis::Proven
+        && r.computed.as_ref().is_some_and(|c| c.basis.is_none())
     {
-        report::line(point.line());
+        None
+    } else {
+        Some(basis.name())
     }
 }
 
@@ -169,6 +231,7 @@ pub fn print_obligation_results(
 /// the predicate gets an ariadne caret: FAIL -> error, INDETERMINATE -> warning,
 /// PASS -> note. Deterministic (results are already in IR order).
 fn obligation_diagnostics(
+    design: &Design,
     report: &datum_core::discharge::DischargeReport,
 ) -> Vec<datum_core::Diagnostic> {
     use datum_core::discharge::Status;
@@ -176,7 +239,12 @@ fn obligation_diagnostics(
 
     let mut out: Vec<Diagnostic> = Vec::new();
     for r in &report.results {
-        let msg = r.detail.clone();
+        let basis = requirement_basis(design, r);
+        let msg = if basis == datum_core::basis::Basis::Proven || r.computed.is_some() {
+            r.detail.clone()
+        } else {
+            format!("{} if the listed supports hold: {}", basis.tag(), r.detail)
+        };
         // A FEM result carries its own code (W4b): `E08xx` for a defective load case,
         // `W08xx` for an unmeasured one.
         let d = match r.status {

@@ -1319,6 +1319,26 @@ list in parts.
 
 ---
 
+#### E0665 — cannot build or bound a numeric curve
+
+The function needs a numeric first input and result. Any remaining parameters need defaults. Keep loop sizes and list indices
+independent of the input. The diagnostic marks the unsupported operation or the arithmetic
+whose value or slope has no finite bound. Use an ordered, finite interval in the function's
+domain and keep divisors away from zero. Keep intermediate magnitudes at or below
+1e9 in canonical units (mm, radians or bare numbers). Simplify a formula that exceeds
+10,000 distinct nodes across its branches or loses too much precision at a join.
+An open endpoint can still prevent a bound on `x/x` at zero. Write the constant
+directly. For `sqrt(x*x)` across zero use `max(x, -x)` to avoid a singular intermediate.
+Exhausting evaluation fuel is `E0300`.
+
+#### E0666 — jump in a numeric curve
+
+At a branch boundary the two formulas differ by more than 1e-9 in canonical output units.
+The diagnostic gives the input and both sides of the jump. Make the two formulas meet
+there. Crossing the negative horizontal axis in `atan2` can also jump by a full turn.
+An endpoint on the cut is allowed if the angle there agrees with the approaching side.
+Use a comparison of the input with a constant so the compiler can locate the boundary.
+
 ## 4b. Process settings and materials — the `E07xx` band (W2)
 
 `process fdm { … };` (the design's settings block, first statement of `fn main`),
@@ -1853,6 +1873,76 @@ only not found, for example past a third part, that is `W0721`, exit `3`. A ride
 together is reported by its OWN code instead (`E0763`–`E0767`, §4d), in the gate and on the
 joints' proof lines alike. **Fix:** clear the joint's assembly path, or reorder / split the
 parts.
+
+#### E0625 — unavailable or ambiguous joint motion (eval)
+A field names a motion the joint does not have, or a `JointRef` with several motions was
+used where a single `MotionRef` was expected. Choose a field from the list in the error.
+For a `rest`, use `j.slide_x`, `j.slide_y` or `j.turn_z`. For a `slide`, use `j.slide_z`.
+
+#### E0626 — joint coordinates are singular or outside the supported angles (check)
+The frame must determine each coordinate uniquely. In a joint with three turns, keep the
+middle turn between −80° and 80°, inclusive. A larger turn can have the same frame as
+a smaller one with both outer angles shifted by half a turn. Two slide directions can
+also coincide after a turn. Change the pose or the order of the motions.
+
+#### E0635 — invalid link or motion (type check, eval)
+
+Give `link` two located faces first, followed by distinct motions. Spread only lists
+of motions. Use no arguments for a free motion, or two finite limits and an optional
+pose. With three turns, keep the middle one within ±80°. See also E0773 for ranges.
+
+#### E0636 — link leaves a part loose (assembly)
+
+A link with an unrestricted motion can close a loop, but cannot alone locate a
+part. Give the motion limits containing zero or a pose, or add its actual guide.
+
+#### E0637 — missing or duplicate assumption (eval)
+
+Write `assume(joint, "reason")` once for a joint. Give a non-blank reason.
+
+#### E0638 — link has no stop (measurement)
+
+The body went 2 mm in a held direction without meeting its partner. Check the
+reported pose, the slot ends and the distance between the finished bodies.
+
+#### E0645 — wrong motion or units in `couple` (type check, eval)
+Choose a motion on each joint. Divide follower units by leader units for a ratio,
+give each point as a pair in leader and follower units, or name a function taking
+one leader coordinate and returning one follower coordinate. Supply defaults for all later parameters.
+
+#### E0646 — invalid motion law (eval)
+Use finite values, at least two points in strictly increasing leader order and
+cover the entire leader range. Inputs within 1e-6 mm or radians of a table endpoint
+use that endpoint. An uncertain enclosure alone leaves the sweep indeterminate.
+At zero a table or function must give
+zero within 1e-6 mm or radians. Offset the law to match the drawn pose.
+
+#### E0647 — conflicting motion drivers (eval, mechanism)
+A follower has an `at`, another leader, or a gear or rack already driving it.
+A cycle can also pass through a train. A rail tied by a rack cannot be a
+`couple` follower. Remove the conflicting declaration at the second location.
+To turn the pinion with a couple, leave its rack free to follow. To drive a
+gear pair from another joint, leave the other shaft free.
+
+#### E0648 — redundant motion ratio (mechanism)
+The gears already impose this ratio within 1e-9. Remove the `couple` and keep
+the gear drive. A conflicting ratio prevents the train from turning (`E0529`).
+
+#### W0635 — unnecessary assumption
+
+Every claim for this joint holds without the assumption. Remove `assume`.
+
+#### W0636 — link push could not be measured
+
+The geometry, pose or continuous sweep was indeterminate. The hold is unverified.
+This includes an overlap indistinguishable from contact, and more range
+corners than can be checked in 33 additional positions.
+
+#### W0637 — link motion unavailable in this output
+
+Drawings and mounting instructions show a solved pose. The viewer can drag
+individual coordinates. `robot-plan` cannot plan link motion and exits 3.
+Fusion writes placed parts without the link joint (W0910, refused by `--strict`).
 
 #### E0770 — `screw` operands are not a printed screw and its hole (eval)
 `screw(hole, thread)` takes the PLACED `printed_thread_hole(…)` cutter (the one cut from the
@@ -3027,7 +3117,10 @@ model (`docs/targets/MODEL.md`): the part function's parameters become the model
 number its expression, every shape the features of the same meaning. What cannot follow the
 parameters is stated, never dropped.
 
-#### W0910 — a subtree is exported as a frozen body (warning)
+#### W0910 — a frozen body or a link exported at its pose (warning)
+
+A `link` has no Fusion joint. The parts keep their solved poses and the warning
+names the motion omitted. Use `--strict` to refuse this export before writing.
 A shape (and everything it is built from) has no parametric feature form — a gear, an imported
 solid, a `pocket_to_fit`, an insertion bevel or channel, a `swept_volume`, a joint's generated
 geometry, or a construct the target cannot express — so it is exported as its EXACT geometry at export (a
@@ -3166,6 +3259,9 @@ depends on parameter `nut_t` but its joint does not follow it (…): it is expor
 pose at export relative to `block` — a change of it does not move it like datum: re-export``.
 **Fix:** none needed to export; re-export after changing those parameters, or compute the frame
 from the parameters (a locator built by `move` / `rotate` of tracked numbers follows them).
+A `couple` is reported with this code too, since the export has no joint for it: its follower
+stays at its solved pose. Message: ``the motion of lift with turn from `couple` is lost in the
+export. The follower is fixed at its solved pose``. With `--strict` the export is refused.
 
 #### W0921 — a component is frozen because the target cannot build it (warning)
 The target reported constructs of this component it cannot build (`EmitError::Unsupported`: a
@@ -3738,22 +3834,30 @@ the closing member can still pass on its way in).
 #### E0841 — invalid spring statics binding or contact model
 
 A load or stop needs unambiguous located, placed operands in an emitted assembly.
-A drive metric must select one joint with an explicit `at`. Active stop normals
+A drive metric must select one joint with an explicit `at` or the pinion of
+a rack whose `rail_along`, `rail` or guided `slide` has an explicit `at`. Active stop normals
 must agree within 0.1°. A dead couple needs a coaxial rotation. A seated
 `nest` must balance without tension along its lift axis, and a `rest` cannot
 carry a normal reaction or tipping moment. A round slide or bolt cannot supply
 a spin reaction, and a dovetail cannot supply a withdrawal-axis reaction.
 Other constraints can carry these reactions through a closed load path.
 Statics also rejects connectors whose free motion it cannot represent.
-How gears carry a force from one shaft to another is not worked out yet: a
-spring, `spring_stop`, `load`, `drive_torque` or `drive_force` in an assembly
-with a `gear_drive`, or with a `rack_drive` beside a `rail` or `slide`, is refused.
-Another assembly of the file is not affected.
+Statics carries a load through gears, racks and `couple`s by virtual work: a force on
+a follower counts with the rate at which its drive moves it, the slope of the ratio,
+table or function at that position. A load can go through several of them in a row. At a
+corner of a table or a joint of a path there are two answers, one from either side.
+At a corner of a function the force through it is unknown. Statics refuses
+when it needs that slope for a load, a constraint or a requested effort.
+It refuses a linkage loop that constrains a gear or rack joint, a `couple` with a motion
+that closes a loop, and an extra hold on a follower. A second
+coaxial pivot or round slide between the same rigid bodies leaves the shaft
+free to turn. A keyed rail or an offset pivot constrains the turn. Two holds
+can share a torque in unknown proportions.
 
 **Fix:** use placed bearing sites and a named driver. Provide an independent
 load path or model separating contact with a rail or pivot and a separate
-`spring_stop`. Of a machine with gears, emit the springs and loads in an
-assembly without the `gear_drive` or `rack_drive`.
+`spring_stop`. Keep `at` on the driving shaft or carriage alone. Check a train
+separately only if removing the linkage preserves its loads.
 
 #### E0842 — no admissible spring equilibrium
 
@@ -3768,7 +3872,9 @@ range, simplify the mechanism, or prescribe the driver.
 #### E0843 — ambiguous or unstable spring equilibrium
 
 The closure rank changes along the settled branch, or a passive coupled mode
-has negative or unresolved restoring curvature at the equilibrium.
+has negative or unresolved restoring curvature at the equilibrium. At a free
+corner the energy must rise in every direction. If no single slope per corner
+can be shown to balance all the free motions together, the rest is undecided.
 
 **Fix:** stabilize the mechanism or prescribe the ambiguous driver.
 
@@ -4126,7 +4232,7 @@ disambiguation.
 | E0401 | `construction-history graph contains a cycle` | `the design's root shape is a construction datum, not a solid` |
 | E0402 | `requirement `X` does not hold` (a `require(...)` is false); `datum configure --render` and the parameter panel's view say `requirement does not hold: X` (`--headless` and the panel's Save use the check's wording) | internal: emitted deliverable references an unbuilt shape / `dangling shape id N` |
 | E0403 | `ensure `X` does not hold (checked with approx_eq)` | (geom) `cannot build geometry for an opaque shape (no kernel lowering defined)`; (CLI export) `nothing to export: the emitted deliverable has no buildable geometry` |
-| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm` or a `bevel_gear`, whose shaft is not parallel to its mate’s; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / teeth that turn too far over the width / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / a `bevel_gear` with less than 3 teeth, a cone angle not in 1° to 85°, tips more than 87° from its axis, a `width` of more than 0.9 of its cone distance, spaces that close before the roots or too much `backlash` / `bore_hole has no blank to drill into` |
+| E0404 | `cannot connect a `A` interface to a `B` interface: their signatures do not unify`; two ring gears, or a gear in a ring with as many teeth or fewer; helical gears of the wrong hand for each other; a `worm` or a `bevel_gear`, whose shaft is not parallel to its mate’s; or a degenerate gear, as when it is lowered | a gear has `< 1` tooth, more than 10000 or no whole number of them (also in a `GearMesh`) / module or width `<= 0` / pressure angle not in (0°, 85°) / `backlash` below 0 or more than the teeth can lose / teeth of a `spur_gear` or `helical_gear` that overlap at their roots (many teeth at more than about 33°) / a `ring_gear` whose `outer_d` leaves no wall round the roots or whose spaces close before them / a `worm` with more than 12 starts, a lead angle under 0.5°, no core, grooves that close before its roots, too much `backlash` or more than 500 turns of thread / a `bevel_gear` with less than 3 teeth, a cone angle not in 1° to 85°, tips more than 87° from its axis, a `width` of more than 0.9 of its cone distance, spaces that close before the roots or too much `backlash` / `bore_hole has no blank to drill into` |
 | E0405 | gear meshes don't unify: `module A ≠ B`; or a `GearMesh` says another module, pressure angle or tooth count than the gear that is drawn in its part | `bore_hole's blank is a construction datum, not a solid` |
 | E0406 | gear meshes don't unify: pressure angle `A ≠ B` | `union has no members to combine` |
 | E0407 | press fit doesn't unify: nominal diameter `A ≠ B` | `union member is a construction datum, not a solid` |
@@ -4229,14 +4335,14 @@ disambiguation.
 - **`E0408` (check): an ISO fit pair is invalid.** A fit pair like `H7/H7` (two holes) or `g6/g6`
   (two shafts) has no defined interference. **Fix:** pair exactly one hole (uppercase, e.g. `H7`)
   with one shaft (lowercase, e.g. `g6`/`p6`/`s6`).
-- **`E0404` (check / geom): degenerate gear.** A gear with `< 1` tooth or more than 10000, non-positive module/width, or a
+- **`E0404` (check / geom): degenerate gear.** A gear with fewer than three teeth or more than 10000, non-positive module/width, or a
   pressure angle outside `(0°, 85°)`, `a gear has a whole number of teeth, not 30.49` (also of the field `teeth` of a `GearMesh`), or a `backlash` (how much thinner each tooth is, along the pitch
   circle) that is negative, more than half of the tooth (`π · module / 4`) or so much that the teeth end in a
-  point. **Fix:** give a real tooth count (≥ 1; ≥ 8 is the usual
+  point. **Fix:** give a real tooth count (≥ 3, with ≥ 8 the usual
   `require`), positive module/width, a pressure angle like `20deg`, and a `backlash` up to what the error names.
   A `ring_gear` needs an `outer_d` of more than `module · (teeth + 2.5)`, enough teeth (7 at `20deg`) for spaces that are
-  open down to the roots. The teeth of a helical gear or ring turn by no more over its width than the error names: make it
-  narrower, or its helix angle smaller.
+  open down to the roots. A generated flank needs room for a rack corner or a usable involute down to the root.
+  Try a smaller pressure angle if the teeth overlap there.
   A `worm` has 1 to 12 `starts` and a `lead_angle` of 0.5° to 45°. `nothing is left of this worm inside its threads`: its
   pitch radius is `starts · module / (2 · tan(lead_angle))` and must be more than 1.25 modules: a smaller lead angle or
   more starts.
@@ -4974,9 +5080,9 @@ larger pitch or a shorter range.
 ### E0523 — a `rack_along` tooth parameter is unusable
 
 A non-positive module or face width, a negative backing, a `backlash` outside `0 … π · module / 4`
-(half the tooth's thickness), a pressure angle outside `(0°,
-32.14°)` (steeper flanks of the ISO 53 rack meet before the root: `π/4 − 1.25·tan α` must stay
-positive), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
+(half the tooth's thickness), a non-positive pressure angle or one that closes the gap at the
+root (`π · module / 4 + backlash / 2 − 1.25 · module · tan α` must stay positive, giving a
+limit of 32.14° at zero backlash), a non-finite pitch point, or a zero tooth direction `(dx, dy)`. **Fix:** the
 `spur_gear` values the rack meshes with (e.g. `1.0mm, 20deg`), a positive width, a `backlash` of
 at most `π · module / 4`, a non-zero direction in the profile plane.
 
@@ -5094,13 +5200,15 @@ things are refused, each with numbers of which any one is enough:
   of a large gear go into the roots of one with few teeth, or a gear does not fit its ring. Up to 0.002 mm are let pass. **Fix:**
   more `backlash`, or the axes at the distance that the message names; another tooth count; or tips turned down to the radius
   that it names (`intersect` with a cylinder; `cut` one out of a ring gear).
-- `where one gear pushes the other the tips of their teeth meet end on`: a ring gear with too few teeth more than the gear in it (it
-  needs about 9 more). When the ring pushes, the next tip comes on the end of a tooth instead of into the space, and nothing there
-  turns the gears apart. More `backlash` does not help: the flanks that push stand as without any. **Fix:** the tooth count or the
-  tips that the message names.
+- `where one gear pushes the other the tips of their teeth meet end on` means that a planet tip
+  meets the end of a ring tooth away from the line of centres. With 20° teeth at nominal
+  distance, 32 teeth in 40 clear the shortened tips, but 33 in 40 still jam. More
+  `backlash` leaves the loaded flanks in the same position. Use the tooth count or tip
+  radius that the message names.
 
-Tips that only touch before the flanks do are no error: the report says by how much (10 teeth on 20: 0.009 mm), and the driven
-gear is ahead by that at each tooth. Tips count as they are on the finished part, over the width that both gears share and on the
+If a tip pushes a tooth ahead of where its flank would hold it, the report gives the advance.
+The rounded roots clear the tips of a standard 10 and 20 tooth pair at nominal centres.
+Tips count as they are on the finished part, over the width that both gears share and on the
 teeth that come into mesh on the way of the train. Two things are refused although they could work: roots that the finished part
 has deeper than `spur_gear` draws them count as drawn, and a rib on one flank that only passes with the play all on the other side is
 too much.
@@ -5152,14 +5260,10 @@ is in several pieces, or where a `rail` has no range.
 
 The outlines of the finished rack and pinion are rolled past each other as those of two gears are, with one part pushing the other either way:
 
-- `the teeth go … into each other beside the place where their flanks push`: the tips of the rack go into the roots of a pinion with
-  few teeth that stands too near. A whole pinion of module 1 needs its pitch circle about 0.10 mm (8 teeth), 0.06 mm (10), 0.03 mm (12) or 0.01 mm
-  (14) from the pitch line, from 17 teeth on nothing but a little play. **Fix:** the distance or the `backlash` that the message names.
+- `the teeth go … into each other beside the place where their flanks push`: the finished teeth overlap away from the working
+  flanks. Check the pitch-line distance and the `backlash` that the message names.
 - `the tips of the teeth meet something end on`: a ledge or a rib in a gap that the tips pass in the middle of their play and run on when the
   flanks push. **Fix:** take it away; more play does not help.
-
-Below these numbers the tips of the rack still touch a pinion of few teeth a little before the flanks do (`Tips touch up to 0.012mm before
-the flanks do`, 10 teeth 0.15 mm off): the drive is that much uneven, which is no error.
 
 A rack that is printed in pieces is ONE `rack_along` over the whole travel, cut apart (`intersect` with a box for each piece). Two `rack_along`
 one behind the other are two racks, and `rack_drive` takes one.
@@ -5467,12 +5571,12 @@ NOT part of `check`/`build`; it is driven by the robot-plan CLI surface. Every f
 | Code | Meaning and fix |
 | --- | --- |
 | E0610 | `way` outside an assembly's `steps:` list. Put it directly in that list. |
-| E0611 | Give `assembly` a single base followed by `steps: [...]`. Each member must be a solid or part. |
+| E0611 | Give `assembly` a single base followed by `steps: [...]`. Give a solid or part as the base or inside `way`. A spring site or chain list goes directly in `steps:`. |
 | E0612 | Empty `steps:` list, including after spreading. Add a member or use `assembly(base)`. |
 | E0613 | Give `way` a part and 1 to 32 legs. Each leg needs three finite lengths with a nonzero displacement and optionally three finite angles. |
-| E0614 | A member occurs twice in the stated assembly, including through a group. Give each member once. |
-| E0615 | A step of this stated order is blocked. Check the named leg or change the order. Other orders may work. |
-| E0616 | A machine with a spring or chain cannot use `steps:` yet. Use ordinary `assembly` to search for its order. |
+| E0614 | A member or spring site occurs twice in the stated assembly, including through a group. Give each once. |
+| E0615 | A step of this stated order is blocked. Check the named leg, spring installation or chain entry and the obstruction. Other orders may work. |
+| E0616 | Missing, misplaced or foreign spring site or chain in `steps:`. List each site once before its closing part. A living hinge is printed together and has no separate spring step. Give the complete list of ride links in chain order, followed in that list by any collars and carried parts. Put the chain in the outer order. Leave the closing part separate so a bench group does not have to carry or compress a spring. |
 | E0617 | An order has no owning assembly in the emitted machine. Emit that assembly or include it as a member. |
 
 ## 7. Notes, warnings, and discharge results

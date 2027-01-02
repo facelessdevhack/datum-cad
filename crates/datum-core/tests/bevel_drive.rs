@@ -135,7 +135,7 @@ fn opposite_turns_in_either_order() {
     }
 }
 
-// Value: protects=both backlashes pay for the flats, and a short line of action is refused;
+// Value: protects=both backlashes cover the flank fit tolerance, and a short line of action is refused;
 // fails_when=a zero gap or contact ratio below one is accepted; why_new=bevel drive; seam=source
 #[test]
 fn play_and_contact() {
@@ -143,7 +143,7 @@ fn play_and_contact() {
     refused(
         &pair(&tight, &tight, 90.0, 10.0),
         "E0526",
-        &["flats", "play", "0.0000mm"],
+        &["fit tolerance", "play", "0.0000mm"],
     );
     turns(&pair(&tight, MITER, 90.0, 10.0));
     turns(&pair(MITER, &tight, 90.0, 10.0));
@@ -228,4 +228,30 @@ fn existing_gear_debug_is_unchanged() {
     let design = r.design.expect("planetary gearbox");
     let gear = &design.gear_drives[0].gears[0];
     assert!(!format!("{gear:#?}").contains("bevel"));
+}
+
+#[test]
+fn bevel_holding_torque() {
+    let src = pair(
+        "bevel_gear(1mm, 14, 20deg, 4mm, 26.565051177deg, 0.1mm)",
+        "bevel_gear(1mm, 28, 20deg, 4mm, 63.434948823deg, 0.1mm)",
+        90.0,
+        180.0 / 28.0,
+    )
+    .replace("0deg, 60deg);", "0deg, 60deg, 20deg);")
+    .replace(
+        "emit assembly",
+        "load(provide(b.end, Fit { d: 2mm }, x),
+            (0N,0N,0N),(200N*1mm,0N*1mm,0N*1mm)); emit assembly",
+    );
+    let report = compile(&src);
+    assert!(report.accepted(), "{:?}", report.diagnostics);
+    let design = report.design.expect("design");
+    let graph = datum_core::assembly::build_graph(&design);
+    let eq = datum_core::spring_statics::solve(&design, &graph, &[])
+        .expect("settled")
+        .expect("load");
+    // The wheel's axis is +X and its turn is -14/28 of the driver's.
+    let got = eq.drivers[0].effort.value().expect("unique");
+    assert!((got - 100.0).abs() < 1e-5, "{got}");
 }

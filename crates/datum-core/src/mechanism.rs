@@ -19,13 +19,15 @@
 //! Everything here is kernel-free, deterministic (fixed operation order, `Vec`s only)
 //! and total (every loop is bounded).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::assembly::Transform;
 use crate::diag::{Diagnostic, Label};
-use crate::ir::{ConnectorKind, Design, DofSet, MechKind};
+use crate::ir::{ConnectorKind, Design, DofSet, MechKind, MotionRef};
+use crate::joint_table::Law;
 use crate::path_rail::ON_RACK_MM;
 
+pub mod couple;
 mod follow;
 pub(crate) mod gears;
 pub mod turning;
@@ -35,16 +37,14 @@ pub use follow::{Halt, Route, Stop};
 use follow::{Leg, NotFollowed, Work};
 use gears::Coupling;
 
+/// Whether a joint's value is past an end of its range (mm or rad), the solver's rounding aside.
+pub(crate) fn outside_range(v: f64, (lo, hi): (f64, f64)) -> bool {
+    v < lo - 1e-6 || v > hi + 1e-6
+}
+
 /// The number of joint coordinates of a mechanism joint kind.
 pub fn coordinate_count(kind: MechKind) -> usize {
-    match kind {
-        MechKind::Pivot
-        | MechKind::Flexure { .. }
-        | MechKind::Slide
-        | MechKind::Rail
-        | MechKind::PathRail { .. } => 1,
-        MechKind::Rest => 3,
-    }
+    kind.table().motions().len()
 }
 
 /// The POSE coordinates of mechanism joint `j`: its `at` value, else `0` (the modeled
@@ -53,14 +53,7 @@ pub fn pose_value(design: &Design, j: usize) -> Vec<f64> {
     let Some(spec) = design.mech_joints.get(j) else {
         return Vec::new();
     };
-    let n = coordinate_count(spec.kind);
-    let mut q = vec![0.0; n];
-    if let (Some(at), Some(slot)) = (spec.at, q.first_mut()) {
-        if spec.kind != MechKind::Rest {
-            *slot = at;
-        }
-    }
-    q
+    spec.drivers().map(|v| v.unwrap_or(0.0)).collect()
 }
 
 /// The motion `K(q)` of mechanism joint `j` at coordinates `q`: the transform from the
@@ -70,47 +63,43 @@ pub fn joint_motion(design: &Design, j: usize, q: &[f64]) -> Transform {
     let Some(spec) = design.mech_joints.get(j) else {
         return Transform::IDENTITY;
     };
-    let at = |i: usize| q.get(i).copied().unwrap_or(0.0);
-    match spec.kind {
-        MechKind::Pivot => rot_z_transform(at(0)),
-        MechKind::Flexure { .. } => crate::spring::flexure::for_joint(design, j)
-            .map_or(Transform::IDENTITY, |hinge| hinge.motion(at(0))),
-        MechKind::Slide | MechKind::Rail => Transform::translation(0.0, 0.0, at(0)),
-        MechKind::PathRail { rail } => design
-            .path_rails
-            .get(rail)
-            .map_or(Transform::IDENTITY, |r| r.motion(at(0))),
-        MechKind::Rest => {
-            Transform::translation(at(0), at(1), 0.0).compose(&rot_z_transform(at(2)))
-        }
+    let table = spec.kind.table();
+    let first = q.first().copied().unwrap_or(0.0);
+    match table.law {
+        Law::Axes => table.transform(q),
+        Law::Flexure => crate::spring::flexure::for_joint(design, j)
+            .map_or(Transform::IDENTITY, |hinge| hinge.motion(first)),
+        Law::Path => spec
+            .kind
+            .path()
+            .and_then(|i| design.path_rails.get(i))
+            .map_or(Transform::IDENTITY, |r| r.motion(first)),
     }
 }
 
 /// The SHOWN value of joint `j`'s first coordinate `v`: a `rail_along`'s absolute arc length
 /// (its coordinate is the travel from the modeled pose), every other joint's `v` itself.
 pub fn shown_value(design: &Design, j: usize, v: f64) -> f64 {
-    match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(MechKind::PathRail { rail }) => design.path_rails.get(rail).map_or(v, |r| r.shown(v)),
-        _ => v,
-    }
+    design
+        .mech_joints
+        .get(j)
+        .and_then(|m| m.kind.path())
+        .and_then(|rail| design.path_rails.get(rail))
+        .map_or(v, |r| r.shown(v))
 }
 
 /// The value `v` of joint `j`'s first coordinate in the words of a report.
-fn reported(design: &Design, j: usize, v: f64) -> String {
+fn reported(design: &Design, j: usize, component: usize, v: f64) -> String {
     match design.mech_joints.get(j).map(|m| m.kind) {
-        Some(kind) if kind.is_angular() => format!("{:.3}°", v.to_degrees()),
-        Some(MechKind::PathRail { .. }) => format!("s = {:.4}mm", shown_value(design, j, v)),
+        Some(kind) if kind.angular(component) => format!("{:.3}°", v.to_degrees()),
+        Some(kind) if kind.path().is_some() => format!("s = {:.4}mm", shown_value(design, j, v)),
         _ => format!("{v:.4}mm"),
     }
 }
 
 /// A pure rotation by `angle` radians about `+Z`.
 pub fn rot_z_transform(angle: f64) -> Transform {
-    let (s, c) = angle.sin_cos();
-    Transform {
-        rot: [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]],
-        trans: [0.0, 0.0, 0.0],
-    }
+    crate::joint_table::rotation(2, angle)
 }
 
 /// How far a loop-closing connector is from closed: the second operand's WORLD mate frame
@@ -130,29 +119,7 @@ pub fn rot_z_transform(angle: f64) -> Transform {
 /// A relative rotation that is no proper rotation ([`Transform::axis_angle`] is `None`) has
 /// no angle to read: it is `f64::INFINITY` (the loop never reads closed), never `0`.
 pub fn closure_residual(kind: ConnectorKind, want: &Transform, got: &Transform) -> (f64, f64) {
-    let d = [
-        got.trans[0] - want.trans[0],
-        got.trans[1] - want.trans[1],
-        got.trans[2] - want.trans[2],
-    ];
-    let z = want.z_axis();
-    let along = d[0] * z[0] + d[1] * z[1] + d[2] * z[2];
-    let full = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-    let lateral = (full * full - along * along).max(0.0).sqrt();
-    let zg = got.z_axis();
-    let tilt = (z[0] * zg[0] + z[1] * zg[1] + z[2] * zg[2])
-        .clamp(-1.0, 1.0)
-        .acos();
-    let Some((_, rel_angle)) = want.inverse().compose(got).axis_angle() else {
-        return (full, f64::INFINITY);
-    };
-    match kind {
-        ConnectorKind::Pivot { .. } => (full, tilt),
-        ConnectorKind::Slide { .. } => (lateral, tilt),
-        ConnectorKind::Rail { .. } => (lateral, tilt.max(rel_angle)),
-        ConnectorKind::Rest { .. } => (along.abs(), tilt),
-        _ => (full, rel_angle),
-    }
+    kind.table().residual(want, got)
 }
 
 /// Trace a `screw(...)` operand back to the printed-thread feature it was placed from,
@@ -223,9 +190,12 @@ pub fn disengage_travel(design: &Design, ci: usize, q: f64, dir: f64) -> Option<
     let conn = design.connectors.get(ci)?;
     let (g0, g1) = engaged_span(design, conn.a)?;
     let (c0, c1) = engaged_span(design, conn.b)?;
-    let shift = match conn.kind {
-        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => q,
-        _ => 0.0,
+    let shift = if conn.kind.table().ways().is_some()
+        && conn.kind.table().intended().contains(crate::ir::Dof::Tz)
+    {
+        q
+    } else {
+        0.0
     };
     let (c0, c1) = (c0 + shift, c1 + shift);
     Some(if dir > 0.0 { g1 - c0 } else { c1 - g0 }.max(0.0))
@@ -280,7 +250,7 @@ pub fn check_diagnostics(design: &Design) -> Vec<crate::diag::Diagnostic> {
 
 /// The characteristic length (mm) that weighs a rotation residual against a position
 /// residual (an angle error of 1e-3 rad counts like 0.01 mm).
-const ROT_SCALE_MM: f64 = 10.0;
+pub(crate) const ROT_SCALE_MM: f64 = 10.0;
 /// Converged when every position residual is below this (mm) and every scaled rotation
 /// residual too.
 const CONVERGED_MM: f64 = 1e-9;
@@ -401,7 +371,7 @@ pub(crate) struct CutEdge {
     pub(crate) joint: Option<usize>,
     /// A cut mechanism joint's driver value (its `at`, or the override that fixes it —
     /// see [`solve_pose`]), checked as an extra equation.
-    pub(crate) at: Option<f64>,
+    pub(crate) at: Vec<Option<f64>>,
     hinge: Option<crate::spring::flexure::Hinge>,
     /// A loop-closing `rail_along`: its error is read past the travel its frames show
     /// (the projection onto its path), or past its driver.
@@ -409,22 +379,37 @@ pub(crate) struct CutEdge {
 }
 
 impl CutEdge {
-    /// The coordinate of its mechanism joint `j` at the placements `p` (near `guess` on a path).
-    fn read(&self, design: &Design, j: usize, p: &[Option<Transform>], guess: f64) -> Option<f64> {
+    /// The coordinates at placements `p`, near `guess` on a path.
+    fn read_all(
+        &self,
+        design: &Design,
+        j: usize,
+        p: &[Option<Transform>],
+        guess: f64,
+    ) -> Option<Vec<f64>> {
         let a = p.get(self.member_a).copied()??.compose(&self.f_a);
         let b = p.get(self.member_b).copied()??.compose(&self.f_b);
-        let read = read_coordinates(design, j, &a.inverse().compose(&b), Some(guess));
-        read.first().copied()
+        read_coordinates(design, j, &a.inverse().compose(&b), Some(guess))
     }
 
     fn error(&self, a: &Transform, b: &Transform) -> Transform {
         let e = self.k_inv.compose(&a.inverse()).compose(b);
         if let Some(path) = &self.path {
-            let u = self.at.unwrap_or_else(|| path.coordinate(&e, e.trans[2]));
+            let u = self
+                .at
+                .first()
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| path.coordinate(&e, e.trans[2]));
             return path.motion(u).inverse().compose(&e);
         }
         if let Some(hinge) = self.hinge {
-            let q = self.at.unwrap_or_else(|| e.rot[1][0].atan2(e.rot[0][0]));
+            let q = self
+                .at
+                .first()
+                .copied()
+                .flatten()
+                .unwrap_or_else(|| e.rot[1][0].atan2(e.rot[0][0]));
             hinge.motion(q).inverse().compose(&e)
         } else {
             e
@@ -442,6 +427,7 @@ pub(crate) struct FastWalk {
     pub(crate) cuts: Vec<CutEdge>,
     /// The joints that follow a train, set before every placement.
     pub(crate) couplings: Vec<Coupling>,
+    coupling_fault: Option<Diagnostic>,
 }
 
 /// How the pinion of every `rack_drive` that `graph` couples sits on its rack in the placed pose `solved`, where its
@@ -477,7 +463,7 @@ pub(crate) fn drive_pose(
     let d = design.rack_drives.get(seat.drive).ok_or("it is missing")?;
     // The frames of the two sides of a joint.
     let sides = |joint: usize| {
-        let e = edge_of(design, graph, joint)?;
+        let e = graph.joint_edge(design, joint)?;
         let c = design.connectors.get(e.connector)?;
         Some([
             world_interface_frame(design, graph, solved, c.a, e.a)?,
@@ -490,12 +476,10 @@ pub(crate) fn drive_pose(
     };
     let rack = teeth(0).ok_or("the rack is not placed")?;
     let gear_frame = teeth(1).ok_or("the pinion is not placed")?;
-    let s = match design.mech_joints.get(ties.rail).map(|m| m.kind) {
-        Some(MechKind::PathRail { rail }) if ties.on_path => {
-            let spec = (design.path_rails.get(rail)).ok_or("its rail_along is missing")?;
+    let s = match crate::path_rail::of_joint(design, ties.rail) {
+        Some(spec) if ties.on_path => {
             let [wa, wb] = sides(ties.rail).ok_or("the `rail_along`'s frames are not placed")?;
-            let at = solved.coords.get(ties.rail);
-            let guess = at.and_then(|q| q.first().copied()).unwrap_or(0.0);
+            let guess = ties.travel().get(&solved.coords).copied().unwrap_or(0.0);
             spec.shown(spec.coordinate(&wa.inverse().compose(&wb), guess))
         }
         _ => (d.nearest(&rack, gear_frame.trans)).ok_or("the path of the rack is undefined")?,
@@ -511,18 +495,6 @@ pub(crate) fn drive_pose(
         pivot_frame,
         pinion_is_hub: ties.pinion_is_hub,
         s,
-    })
-}
-
-/// The edge of `graph` that is mechanism joint `joint`.
-pub(crate) fn edge_of<'g>(
-    design: &Design,
-    graph: &'g crate::assembly::AssemblyGraph,
-    joint: usize,
-) -> Option<&'g crate::assembly::AssemblyEdge> {
-    graph.edges.iter().find(|e| {
-        let kind = design.connectors.get(e.connector).map(|c| c.kind);
-        kind.and_then(|k| k.mech_joint()) == Some(joint)
     })
 }
 
@@ -543,6 +515,17 @@ impl FastWalk {
         base: &[Vec<f64>],
         set: &[usize],
     ) -> FastWalk {
+        Self::at(design, graph, base, Some(set)).0
+    }
+
+    /// The tree and its original placement. Train readers use `None` to read
+    /// the gear equations themselves, before any follower is chosen.
+    fn at(
+        design: &Design,
+        graph: &crate::assembly::AssemblyGraph,
+        base: &[Vec<f64>],
+        leaders: Option<&[usize]>,
+    ) -> (Self, crate::assembly::SolveResult) {
         let n = graph.parts.len();
         let (solved, parent) = crate::assembly::walk_with(design, graph, base);
         // Visit order = BFS order of the regular walk: a member after its parent. Derive
@@ -638,8 +621,8 @@ impl FastWalk {
                 .kind
                 .mech_joint()
                 .and_then(|j| design.mech_joints.get(j))
-                .filter(|m| m.kind != MechKind::Rest)
-                .and_then(|m| m.at);
+                .map(|m| m.drivers().collect())
+                .unwrap_or_default();
             cuts.push(CutEdge {
                 connector: ci,
                 kind: conn.kind,
@@ -654,30 +637,51 @@ impl FastWalk {
                     .kind
                     .mech_joint()
                     .and_then(|j| crate::spring::flexure::for_joint(design, j)),
-                path: match conn.kind.mech_joint().map(|j| design.mech_joints[j].kind) {
-                    Some(MechKind::PathRail { rail }) => design.path_rails.get(rail).cloned(),
-                    _ => None,
-                },
+                path: conn
+                    .kind
+                    .mech_joint()
+                    .and_then(|j| crate::path_rail::of_joint(design, j))
+                    .cloned(),
             });
         }
-        let couplings = if graph.racks.is_empty() && graph.gears.is_empty() {
-            Vec::new()
-        } else {
-            let order = gears::Order { design, set };
-            gears::Train::of(design, graph, &tree, &solved).couplings(&order)
+        let couplings = match leaders {
+            Some(set) if !graph.racks.is_empty() || !graph.gears.is_empty() => {
+                let order = gears::Order { design, set };
+                gears::Train::of(design, graph, &tree, &solved).couplings(&order)
+            }
+            _ => Vec::new(),
         };
-        FastWalk {
-            n,
-            ground: graph.ground_stands(),
-            tree,
-            cuts,
-            couplings,
-        }
+        // (The laws of the source order nothing among the gears: a reader of the equations has none of either.)
+        let (couplings, coupling_fault) = match leaders {
+            Some(_) => match gears::with_laws(design, graph, couplings) {
+                Ok(ordered) => (ordered, None),
+                Err(d) => (Vec::new(), Some(d)),
+            },
+            None => (couplings, None),
+        };
+        (
+            FastWalk {
+                n,
+                ground: graph.ground_stands(),
+                tree,
+                cuts,
+                couplings,
+                coupling_fault,
+            },
+            solved,
+        )
     }
 
     /// Member placements at coordinates `q`.
     pub(crate) fn place(&self, design: &Design, q: &[Vec<f64>]) -> Vec<Option<Transform>> {
-        self.place_with_virtual(design, q, &[])
+        if self.couplings.is_empty() {
+            return self.place_with_virtual(design, q, &[]);
+        }
+        let mut coupled = q.to_vec();
+        if self.couple(design, &mut coupled).is_none() {
+            return vec![None; self.n];
+        }
+        self.place_with_virtual(design, &coupled, &[])
     }
 
     fn place_with_virtual(
@@ -690,32 +694,77 @@ impl FastWalk {
         if self.n > 0 {
             p[0] = Some(self.ground);
         }
-        let coupled;
-        let q = if self.couplings.is_empty() {
-            q
-        } else {
-            let mut c = q.to_vec();
-            if self.couple(design, &mut c).is_none() {
-                return vec![None; self.n];
-            }
-            coupled = c;
-            &coupled[..]
-        };
         for e in &self.tree {
             Self::place_edge(design, e, q, virtual_q, &mut p);
         }
         p
     }
 
-    pub(crate) fn coupling(&self, joint: usize) -> Option<&Coupling> {
-        self.couplings.iter().find(|c| c.follower == joint)
+    /// Independent coordinates before pose constraints, in solver order.
+    pub(crate) fn coordinate_sources(&self, design: &Design) -> Vec<(usize, usize)> {
+        let mut coordinates = Vec::new();
+        for edge in &self.tree {
+            if let EdgeMotion::Joint { joint, .. } = edge.motion {
+                for k in 0..coordinate_count(design.mech_joints[joint].kind) {
+                    coordinates.push((joint, k));
+                }
+            }
+        }
+        for c in &self.couplings {
+            let Some((_, m)) = c.prescribed else {
+                continue;
+            };
+            let coord = (m.joint, m.component);
+            if self.cuts.iter().any(|cut| cut.joint == Some(m.joint))
+                && !coordinates.contains(&coord)
+            {
+                coordinates.push(coord);
+            }
+        }
+        coordinates.retain(|&(j, k)| {
+            self.coupling(MotionRef {
+                joint: j,
+                component: k,
+            })
+            .is_none()
+        });
+        coordinates
+    }
+
+    pub(crate) fn leads(&self, motion: MotionRef) -> bool {
+        self.couplings
+            .iter()
+            .any(|c| c.prescribed.is_some_and(|(_, m)| m == motion))
+    }
+
+    pub(crate) fn coupling(&self, motion: impl Into<MotionRef>) -> Option<&Coupling> {
+        let motion = motion.into();
+        self.couplings.iter().find(|c| c.follower == motion)
+    }
+
+    pub(crate) fn followers_of(&self, joint: usize) -> impl Iterator<Item = &Coupling> {
+        self.couplings
+            .iter()
+            .filter(move |c| c.follower.joint == joint)
     }
 
     /// None if any follower cannot reach its position. The caller must discard that pose.
     pub(crate) fn couple(&self, design: &Design, q: &mut [Vec<f64>]) -> Option<()> {
-        for c in &self.couplings {
-            let value = c.value(design, q)?;
-            *q.get_mut(c.follower)?.first_mut()? = value;
+        self.couple_from(design, q, 0)
+    }
+
+    /// Apply the remaining laws after a coordinate has been moved by hand.
+    pub(crate) fn couple_from(
+        &self,
+        design: &Design,
+        q: &mut [Vec<f64>],
+        start: usize,
+    ) -> Option<()> {
+        if self.coupling_fault.is_some() {
+            return None;
+        }
+        for c in self.couplings.get(start..)? {
+            c.apply(design, q)?;
         }
         Some(())
     }
@@ -784,9 +833,96 @@ impl FastWalk {
         let p = self.place(design, q);
         let mut r = Vec::new();
         for c in &self.cuts {
-            Self::cut_residuals(c, &p, &mut r);
+            self.loop_rows(design, c, q, &p, &mut r);
         }
         r
+    }
+
+    /// The closure equations of one loop, including prescribed coordinates across the cut.
+    pub(crate) fn loop_rows(
+        &self,
+        design: &Design,
+        cut: &CutEdge,
+        q: &[Vec<f64>],
+        p: &[Option<Transform>],
+        rows: &mut Vec<f64>,
+    ) -> bool {
+        if !Self::cut_residuals(cut, p, rows) {
+            return false;
+        }
+        let Some(j) = cut.joint.filter(|_| !design.couples.is_empty()) else {
+            return true;
+        };
+        let mut targets = BTreeSet::new();
+        for c in &self.couplings {
+            let Some((_, leader)) = c.prescribed else {
+                continue;
+            };
+            if c.follower.joint == j {
+                targets.insert(c.follower.component);
+            }
+            if leader.joint == j && cut.at.get(leader.component).is_none_or(Option::is_none) {
+                targets.insert(leader.component);
+            }
+        }
+        if targets.is_empty() {
+            return true;
+        }
+        let mut expected = q.to_vec();
+        if self.couple(design, &mut expected).is_none() {
+            rows.push(f64::INFINITY);
+            return false;
+        }
+        let got = p[cut.member_a].zip(p[cut.member_b]).and_then(|(a, b)| {
+            let rel = a.compose(&cut.f_a).inverse().compose(&b.compose(&cut.f_b));
+            read_coordinates(design, j, &rel, expected[j].first().copied())
+        });
+        for k in targets {
+            let delta = got
+                .as_ref()
+                .and_then(|v| v.get(k))
+                .map_or(f64::INFINITY, |x| {
+                    let d = x - expected[j][k];
+                    if design.mech_joints[j].kind.angular(k) {
+                        ROT_SCALE_MM * wrap_angle(d)
+                    } else {
+                        d
+                    }
+                });
+            rows.push(delta);
+        }
+        true
+    }
+
+    fn backdrive_cuts(&self, design: &Design, q: &mut [Vec<f64>], unknowns: &[(usize, usize)]) {
+        for c in &self.couplings {
+            let Some((i, m)) = c.prescribed else {
+                continue;
+            };
+            let law = &design.couples[i].law;
+            if !matches!(law, couple::Law::Formula(_))
+                || !unknowns.contains(&(m.joint, m.component))
+            {
+                continue;
+            }
+            let Some(cut) = self.cuts.iter().find(|e| e.joint == Some(c.follower.joint)) else {
+                continue;
+            };
+            let Some(range) = design.motion_coordinate(m.slot(design)).range else {
+                continue;
+            };
+            let placed = self.place(design, q);
+            let Some(target) = cut
+                .read_all(design, c.follower.joint, &placed, q[c.follower.joint][0])
+                .and_then(|v| v.get(c.follower.component).copied())
+            else {
+                continue;
+            };
+            let from = q[m.joint][m.component];
+            if let Some(x) = law.inverse(from, target, range) {
+                q[m.joint][m.component] = x;
+            }
+        }
     }
 
     /// Append one cut's closure residuals at placements `p` to `r`; `false` (nothing
@@ -798,21 +934,47 @@ impl FastWalk {
         let wa = pa.compose(&c.f_a);
         let wb = pb.compose(&c.f_b);
         let e = c.error(&wa, &wb);
-        constrained_components(c.kind, &e, c.at, r);
+        constrained_components(c.kind, &e, &c.at, r);
         true
+    }
+
+    /// Joints downstream in the ordered drive graph, including the starting joint.
+    pub(crate) fn downstream(&self, joint: usize) -> BTreeSet<usize> {
+        let mut out = BTreeSet::from([joint]);
+        for c in &self.couplings {
+            if c.sources().any(|m| out.contains(&m.joint)) {
+                out.insert(c.follower.joint);
+            }
+        }
+        out
+    }
+
+    /// The followers that go with the motion `of` alone, in the order of the train.
+    fn followers(&self, of: MotionRef) -> Vec<MotionRef> {
+        let mut out = vec![of];
+        for c in &self.couplings {
+            if c.sources().any(|m| out.contains(&m)) {
+                out.push(c.follower);
+            }
+        }
+        out.split_off(1)
     }
 
     /// What the coordinates of mechanism joint `joint` move: the tree edges they turn (with those of
     /// the pivots that follow it) and every edge below them (in walk order),
     /// and the cuts with a member among their children — every residual they can change.
     pub(crate) fn reach(&self, joint: usize) -> CoordinateReach {
-        let driven = |j: usize| self.coupling(j).is_some_and(|c| c.follows(joint));
+        let driven = self.downstream(joint);
+        self.reach_of(
+            |e| matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if driven.contains(&j)),
+        )
+    }
+
+    fn reach_of(&self, turns: impl Fn(&TreeEdge) -> bool) -> CoordinateReach {
         let mut moved = vec![false; self.n];
         let mut edges = Vec::new();
         for (k, e) in self.tree.iter().enumerate() {
-            let turns =
-                matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if j == joint || driven(j));
-            if turns || moved.get(e.parent).copied().unwrap_or(false) {
+            if turns(e) || moved.get(e.parent).copied().unwrap_or(false) {
                 if let Some(m) = moved.get_mut(e.child) {
                     *m = true;
                 }
@@ -829,10 +991,22 @@ impl FastWalk {
     /// The loops (cuts) that feel joint `joint` turn: one side of the cut is carried along and
     /// the other is not, or not by the same edge.
     pub(crate) fn felt_by(&self, joint: usize) -> Vec<usize> {
-        let driven = |j: usize| self.coupling(j).is_some_and(|c| c.follows(joint));
-        let mut felt = vec![false; self.cuts.len()];
+        let driven = self.downstream(joint);
+        let mut felt: Vec<_> = self
+            .cuts
+            .iter()
+            .map(|cut| {
+                cut.joint.is_some_and(|j| {
+                    driven.contains(&j)
+                        && self.couplings.iter().any(|c| {
+                            c.prescribed.is_some()
+                                && (c.follower.joint == j || c.sources().any(|m| m.joint == j))
+                        })
+                })
+            })
+            .collect();
         for (k, e) in self.tree.iter().enumerate() {
-            if !matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if j == joint || driven(j)) {
+            if !matches!(e.motion, EdgeMotion::Joint { joint: j, .. } if driven.contains(&j)) {
                 continue;
             }
             let below = self.below(k);
@@ -853,15 +1027,28 @@ impl FastWalk {
         below
     }
 
-    /// Per mechanism joint, whether it is a pivot of a train that the walk turns: its coordinate is counted on
-    /// over whole turns, which its frames do not show.
+    pub(crate) fn prescribed_turn(&self, design: &Design, j: MotionRef) -> bool {
+        design.motion_angular(j.slot(design))
+            && self
+                .couplings
+                .iter()
+                .any(|c| c.prescribed.is_some() && (c.follower == j || c.follows(j)))
+    }
+
+    /// Per motion, whether to count whole turns, which the frames do not show.
     fn geared(&self, design: &Design) -> Vec<bool> {
-        let mut geared = vec![false; design.mech_joints.len()];
+        let mut geared = vec![false; design.slot_count()];
         for c in &self.couplings {
-            for j in std::iter::once(c.follower).chain(c.of.iter().map(|s| s.0)) {
-                let turned = |e: &TreeEdge| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j);
-                geared[j] =
-                    design.mech_joints[j].kind == MechKind::Pivot && self.tree.iter().any(turned);
+            for m in std::iter::once(c.follower).chain(c.sources()) {
+                let turned = |e: &TreeEdge| matches!(e.motion,EdgeMotion::Joint {joint,..} if joint==m.joint);
+                let slot = m.slot(design);
+                if design.motion_angular(slot)
+                    && (c.prescribed.is_some() || self.tree.iter().any(turned))
+                {
+                    // A rest has a single report row but a law can name its other motions.
+                    geared.resize(geared.len().max(slot + 1), false);
+                    geared[slot] = true;
+                }
             }
         }
         geared
@@ -869,13 +1056,9 @@ impl FastWalk {
 
     /// How far (mm) the pose `q` is from what its trains ask for: a pivot of `wanted` that follows and stands
     /// elsewhere, a coupled joint that closes a loop and stands in the parts otherwise than in `q`.
-    fn off_train(&self, design: &Design, q: &[Vec<f64>], wanted: &[(usize, f64)]) -> f64 {
-        let is = |j: usize| q.get(j).and_then(|v| v.first().copied()).unwrap_or(0.0);
-        if self
-            .couplings
-            .iter()
-            .any(|c| c.inverse.is_some() && c.value(design, q).is_none())
-        {
+    fn off_train(&self, design: &Design, q: &[Vec<f64>], wanted: &[(MotionRef, f64)]) -> f64 {
+        let is = |m: MotionRef| m.get(q).copied().unwrap_or(f64::INFINITY);
+        if self.couplings.iter().any(|c| c.value(design, q).is_none()) {
             return f64::INFINITY;
         }
         let mut off = (wanted.iter())
@@ -884,7 +1067,7 @@ impl FastWalk {
         let tied = |j: usize| {
             self.couplings
                 .iter()
-                .any(|c| c.follower == j || c.follows(j))
+                .any(|c| c.follower.joint == j || c.sources().any(|m| m.joint == j))
         };
         if self.cuts.iter().any(|c| c.joint.is_some_and(tied)) {
             let placed = self.place(design, q);
@@ -893,18 +1076,29 @@ impl FastWalk {
                 let Some(j) = cut.joint.filter(|&j| tied(j)) else {
                     continue;
                 };
-                match (cut.read(design, j, &placed, is(j)), &mut read[j][..]) {
-                    (Some(x), [v, ..]) => *v = x,
-                    _ => return f64::INFINITY,
+                let guess = MotionRef::from(j).get(q).copied().unwrap_or(0.0);
+                let Some(values) = cut.read_all(design, j, &placed, guess) else {
+                    return f64::INFINITY;
+                };
+                for (component, x) in values.into_iter().enumerate() {
+                    if !self.prescribed_turn(
+                        design,
+                        MotionRef {
+                            joint: j,
+                            component,
+                        },
+                    ) {
+                        read[j][component] = x;
+                    }
                 }
             }
             for c in &self.couplings {
-                let stands = read.get(c.follower).and_then(|v| v.first().copied());
+                let stands = c.follower.get(&read).copied();
                 let Some((requested, actual)) = c.value(design, &read).zip(stands) else {
                     return f64::INFINITY;
                 };
                 let delta = requested - actual;
-                let turn = if c.inverse.is_some() {
+                let turn = if !design.motion_angular(c.follower.slot(design)) {
                     delta
                 } else {
                     wrap_angle(delta)
@@ -946,6 +1140,20 @@ impl FastWalk {
             }
             &coupled[..]
         };
+        self.sample_edges(design, moved, reach, (p0, p), seen);
+        q[j][c] = saved;
+        true
+    }
+
+    /// Place only the edges reached by a perturbation with follower coordinates already supplied.
+    pub(crate) fn sample_edges(
+        &self,
+        design: &Design,
+        moved: &[Vec<f64>],
+        reach: &CoordinateReach,
+        (p0, p): (&[Option<Transform>], &mut [Option<Transform>]),
+        seen: impl FnOnce(&[Option<Transform>]),
+    ) {
         for &e in &reach.edges {
             Self::place_edge(design, &self.tree[e], moved, &[], p);
         }
@@ -954,8 +1162,6 @@ impl FastWalk {
             let child = self.tree[e].child;
             p[child] = p0[child];
         }
-        q[j][c] = saved;
-        true
     }
 }
 
@@ -975,11 +1181,96 @@ pub(crate) struct StaticsWalk {
     pub coordinates: Vec<(usize, usize)>,
     pub drivers: Vec<(usize, usize, f64)>,
     pub virtual_count: usize,
-    /// Per coordinate (joint coordinates, then virtual ones): what it can move.
+    /// The coordinates that a train or a `couple` sets, in its order. They are no unknowns: an independent coordinate
+    /// carries them along at [`FastWalk::rates`], whatever law ties them to it.
+    pub followers: Vec<MotionRef>,
+    /// Per coordinate (independent ones, then virtual ones, then the followers): what it moves by itself, without what
+    /// follows it.
     reach: Vec<CoordinateReach>,
 }
 
 impl StaticsWalk {
+    /// Cuts leaving a shaft free to spin or a rack free to travel on parallel guides.
+    fn free_bearings(
+        design: &Design,
+        placed: &[Option<Transform>],
+        graph: &crate::assembly::AssemblyGraph,
+        walk: &FastWalk,
+        overrides: &[CoordOverride],
+    ) -> BTreeSet<usize> {
+        if walk.cuts.is_empty() || (graph.secondary_bearings.is_empty() && graph.racks.is_empty()) {
+            return BTreeSet::new();
+        }
+        let axis =
+            |member: usize, frame: &Transform| Some(placed.get(member).copied()??.compose(frame));
+        let tol = crate::motion_infer::MateTol {
+            angle: 1e-7,
+            colinear: 1e-8,
+            ..Default::default()
+        };
+        let fixed = crate::retention::bilateral_clusters(design, graph);
+        let bodies = |a, b| {
+            let (a, b) = (*fixed.get(a)?, *fixed.get(b)?);
+            Some((usize::min(a, b), usize::max(a, b)))
+        };
+        let parallel = |cut: &CutEdge| -> Option<bool> {
+            let ends = bodies(cut.member_a, cut.member_b)?;
+            let side = axis(cut.member_a, &cut.f_a)?;
+            let guides = crate::path_rail::seat::tied(graph).filter(|(_, t)| !t.on_path);
+            for (_, t) in guides {
+                let Some(e) = walk.tree.iter().find(
+                    |e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == t.rail),
+                ) else {
+                    continue;
+                };
+                if bodies(e.parent, e.child)? == ends {
+                    let EdgeMotion::Joint { f_from, .. } = &e.motion else {
+                        return None;
+                    };
+                    let main = axis(e.parent, f_from)?;
+                    return Some(
+                        crate::path_rail::line_angle(main.z_axis(), side.z_axis()) <= tol.angle,
+                    );
+                }
+            }
+            None
+        };
+        walk.cuts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, cut)| {
+                let held = cut.at.iter().any(Option::is_some)
+                    || overrides.iter().any(|o| Some(o.0) == cut.joint);
+                if matches!(
+                    cut.kind,
+                    ConnectorKind::Rail { .. } | ConnectorKind::Slide { .. }
+                ) && !held
+                    && parallel(cut) == Some(true)
+                {
+                    return Some(i);
+                }
+                let pivot = graph.secondary_bearings.get(&cut.connector)?;
+                if matches!(cut.kind, ConnectorKind::Pivot { .. }) && held {
+                    return None;
+                }
+                let e = walk.tree.iter().find(|e| e.connector == *pivot)?;
+                let EdgeMotion::Joint { f_from, .. } = &e.motion else {
+                    return None;
+                };
+                let shaft = axis(e.parent, f_from)?;
+                let bearing = axis(cut.member_a, &cut.f_a)?;
+                crate::motion_infer::axes_coaxial(
+                    shaft.z_axis(),
+                    shaft.trans,
+                    bearing.z_axis(),
+                    bearing.trans,
+                    &tol,
+                )
+                .then_some(i)
+            })
+            .collect()
+    }
+
     pub fn new(
         design: &Design,
         graph: &crate::assembly::AssemblyGraph,
@@ -1015,12 +1306,14 @@ impl StaticsWalk {
                 .with_label(Label::new(source, "statics declared here")));
             }
         }
-        let modeled = design
-            .mech_joints
+        let set: Vec<_> = overrides
             .iter()
-            .map(|m| vec![0.0; coordinate_count(m.kind)])
-            .collect::<Vec<_>>();
-        let mut walk = FastWalk::build(design, graph, &modeled);
+            .map(|&(joint, component, _)| MotionRef { joint, component }.slot(design))
+            .collect();
+        let (mut walk, solved) = FastWalk::at(design, graph, &drawn(design), Some(&set));
+        if let Some(fault) = walk.coupling_fault.take() {
+            return Err(fault);
+        }
         let mut coordinates = Vec::new();
         let mut drivers = Vec::new();
         let driver = |joint, component, default| {
@@ -1031,17 +1324,86 @@ impl StaticsWalk {
                 .map(|&(_, _, v)| v)
                 .or(default)
         };
+        let refuse = |why: String, at| {
+            Diagnostic::error(why, at)
+                .with_code("E0841")
+                .with_label(Label::new(source, "statics declared here"))
+        };
+        let placed = |j: usize| {
+            walk.tree
+                .iter()
+                .any(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
+        };
+        let in_train = |joint: usize| {
+            let teeth = walk.couplings.iter().filter(|c| c.prescribed.is_none());
+            teeth
+                .flat_map(|c| std::iter::once(c.follower).chain(c.sources()))
+                .any(|m| m.joint == joint)
+        };
+        let ways = gears::RackWays::from_couplings(design, &walk.couplings);
+        for (drive, ties) in crate::path_rail::seat::tied(graph) {
+            let span = design.rack_drives.get(drive).map_or(source, |d| d.span);
+            if !in_train(ties.pivot) || !in_train(ties.rail) {
+                return Err(refuse(
+                    "statics cannot determine how this pinion and carriage move together".into(),
+                    span,
+                ));
+            }
+            ways.checked_range(design, ties.travel(), span)?;
+        }
+        let free = Self::free_bearings(design, &solved.placements, graph, &walk, overrides);
+        for (j, spec) in design.mech_joints.iter().enumerate() {
+            if in_train(j)
+                && (!placed(j)
+                    || !walk.cuts.is_empty() && walk.felt_by(j).iter().any(|i| !free.contains(i)))
+            {
+                return Err(refuse(
+                    "statics cannot resolve the load path through a linkage loop that closes through a gear or rack joint".into(),
+                    spec.span,
+                ));
+            }
+        }
+        for c in &walk.couplings {
+            let Some(spec) = design.mech_joints.get(c.follower.joint) else {
+                continue;
+            };
+            let call = c.prescribed.and_then(|(i, _)| design.couples.get(i));
+            if let Some(call) = call {
+                if !placed(call.leader.joint) || !placed(call.follower.joint) {
+                    return Err(refuse(
+                        format!(
+                            "statics cannot carry a load from {} to {}: one of them closes a linkage loop",
+                            call.names[1], call.names[0]
+                        ),
+                        call.span,
+                    ));
+                }
+            }
+            let at = spec.coordinate(c.follower.component).at;
+            if driver(c.follower.joint, c.follower.component, at).is_some() {
+                let what = if call.is_some() {
+                    "`couple`"
+                } else {
+                    "gear or rack"
+                };
+                return Err(refuse(
+                    format!("statics cannot use a hold on a {what} follower. Put `at` on just the joint that drives the train"),
+                    spec.span,
+                ));
+            }
+        }
         let mut virtual_count = 0;
         for edge in &mut walk.tree {
             if let Some(conn) = design.connectors.get(edge.connector) {
                 use VirtualAxis::*;
                 let axes: &[_] = match conn.kind {
                     ConnectorKind::Nested => &[NestLift, Spin],
-                    ConnectorKind::Rest { .. } => &[Lift, TiltX, TiltY],
+                    kind if kind.table().support => &[Lift, TiltX, TiltY],
                     ConnectorKind::Dovetail { .. } => &[Lift],
-                    ConnectorKind::Slide { .. }
-                    | ConnectorKind::Bolted { .. }
-                    | ConnectorKind::BoltedWithWasher { .. } => &[Spin],
+                    kind if kind.table().spin => &[Spin],
+                    ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. } => {
+                        &[Spin]
+                    }
                     _ => &[],
                 };
                 if !axes.is_empty() {
@@ -1074,12 +1436,19 @@ impl StaticsWalk {
                 continue;
             };
             for c in 0..coordinate_count(spec.kind) {
-                if coordinates.contains(&(joint, c)) {
+                let follows = |by: &Coupling| {
+                    by.follower
+                        == MotionRef {
+                            joint,
+                            component: c,
+                        }
+                };
+                if coordinates.contains(&(joint, c)) || walk.couplings.iter().any(follows) {
                     continue;
                 }
                 coordinates.push((joint, c));
-                if spec.kind != MechKind::Rest {
-                    if let Some(target) = driver(joint, c, spec.at) {
+                if !spec.kind.table().support {
+                    if let Some(target) = driver(joint, c, spec.coordinate(c).at) {
                         drivers.push((joint, c, target));
                     }
                 }
@@ -1090,46 +1459,184 @@ impl StaticsWalk {
                 if design
                     .mech_joints
                     .get(j)
-                    .is_some_and(|s| s.kind != MechKind::Rest)
+                    .is_some_and(|s| !s.kind.table().support)
                 {
-                    cut.at = driver(j, 0, cut.at);
+                    for (c, a) in cut.at.iter_mut().enumerate() {
+                        *a = driver(j, c, *a);
+                    }
                 }
             }
         }
-        let reach = (0..coordinates.len() + virtual_count)
-            .map(|i| {
-                let turns = |e: &TreeEdge| match (coordinates.get(i), &e.motion) {
-                    (Some(&(j, _)), EdgeMotion::Joint { joint, .. }) => *joint == j,
-                    (None, _) => e.virtual_mate.as_ref().is_some_and(|m| {
-                        let v = i - coordinates.len();
-                        (m.start..m.start + m.axes.len()).contains(&v)
-                    }),
-                    _ => false,
-                };
-                let mut moved = vec![false; walk.n];
-                let mut edges = Vec::new();
-                for (k, e) in walk.tree.iter().enumerate() {
-                    if turns(e) || moved.get(e.parent).copied().unwrap_or(false) {
-                        if let Some(m) = moved.get_mut(e.child) {
-                            *m = true;
-                        }
-                        edges.push(k);
-                    }
-                }
-                let at = |m: usize| moved.get(m).copied().unwrap_or(false);
-                let cuts = (0..walk.cuts.len())
-                    .filter(|&c| at(walk.cuts[c].member_a) || at(walk.cuts[c].member_b))
-                    .collect();
-                CoordinateReach { edges, cuts }
+        let followers: Vec<MotionRef> = walk.couplings.iter().map(|c| c.follower).collect();
+        let own = |j: usize| {
+            walk.reach_of(|e| matches!(e.motion, EdgeMotion::Joint { joint, .. } if joint == j))
+        };
+        let virtual_reach = (0..virtual_count).map(|v| {
+            walk.reach_of(|e| {
+                e.virtual_mate
+                    .as_ref()
+                    .is_some_and(|m| (m.start..m.start + m.axes.len()).contains(&v))
             })
+        });
+        let reach = (coordinates.iter().map(|&(j, _)| own(j)))
+            .chain(virtual_reach)
+            .chain(followers.iter().map(|m| own(m.joint)))
             .collect();
         Ok(Self {
             walk,
             coordinates,
             drivers,
             virtual_count,
+            followers,
             reach,
         })
+    }
+
+    pub fn geared(&self) -> bool {
+        !self.walk.couplings.is_empty()
+    }
+
+    /// Whether gears or racks carry loads in it, and whether a `couple` does.
+    pub fn carried_by(&self) -> [bool; 2] {
+        let couplings = &self.walk.couplings;
+        [
+            couplings.iter().any(|c| c.prescribed.is_none()),
+            couplings.iter().any(|c| c.prescribed.is_some()),
+        ]
+    }
+
+    /// The offsets for one difference of the motion `m` by itself: on a path both on the piece that ends where it
+    /// stands (`before`) or begins there.
+    pub fn offsets(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        m: MotionRef,
+        h: f64,
+        before: bool,
+    ) -> Option<[f64; 2]> {
+        let v = *m.get(q)?;
+        let path = crate::path_rail::of_joint(design, m.joint);
+        Some(path.map_or([-h, h], |r| r.frames.0.difference(r.shown(v), h, before).0))
+    }
+
+    /// The motion that coordinate `index` of [`Self::delta`] is; `None` for a virtual one.
+    pub fn motion(&self, index: usize) -> Option<MotionRef> {
+        match self.coordinates.get(index) {
+            Some(&(joint, component)) => Some(MotionRef { joint, component }),
+            None => index
+                .checked_sub(self.coordinates.len() + self.virtual_count)
+                .and_then(|k| self.followers.get(k).copied()),
+        }
+    }
+
+    /// Where the followers of coordinate `index` stand among the coordinates of [`Self::delta`].
+    fn followed_by(&self, index: usize) -> Vec<usize> {
+        let first = self.coordinates.len() + self.virtual_count;
+        if index >= self.coordinates.len() || self.followers.is_empty() {
+            return Vec::new();
+        }
+        let of = self.motion(index).map(|m| self.walk.followers(m));
+        let of = of.unwrap_or_default();
+        (self.followers.iter().enumerate())
+            .filter(|(_, m)| of.contains(m))
+            .map(|(k, _)| first + k)
+            .collect()
+    }
+
+    /// [`FastWalk::rates`] of the independent coordinate `index` at the coupled pose `q`.
+    pub fn rates(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        index: usize,
+        before: bool,
+        needed: &BTreeSet<MotionRef>,
+        slopes: &BTreeMap<MotionRef, f64>,
+    ) -> Option<(Vec<Vec<f64>>, bool)> {
+        let m = self.motion(index)?;
+        let (rates, mut jumps) = self.walk.rates(q, m, |c, rates| {
+            if !needed.contains(&c.follower) {
+                return Some((0., false));
+            }
+            if let Some((_, leader)) = c.prescribed {
+                if let Some(slope) = slopes.get(&c.follower) {
+                    return Some((slope * leader.get(rates)?, false));
+                }
+            }
+            c.tangent(design, q, rates, Some(before))
+        })?;
+        // The geometry itself jumps too where a path that one of them goes along has a joint.
+        for m in std::iter::once(m).chain(self.followers.iter().copied()) {
+            if *m.get(&rates)? != 0.0 {
+                let path = crate::path_rail::of_joint(design, m.joint);
+                let at = *m.get(q)?;
+                jumps |= path.is_some_and(|r| r.frames.0.difference(r.shown(at), 0.0, before).1);
+            }
+        }
+        Some((rates, jumps))
+    }
+
+    /// The `couple` whose law has no one slope at the pose `q` on either side: a function with a corner there.
+    pub fn without_slope(
+        &self,
+        design: &Design,
+        q: &[Vec<f64>],
+        needed: &BTreeSet<MotionRef>,
+    ) -> Option<usize> {
+        self.walk
+            .couplings
+            .iter()
+            .filter(|c| needed.contains(&c.follower))
+            .find_map(|c| {
+                let (i, leader) = c.prescribed?;
+                let law = &design.couples.get(i)?.law;
+                law.derivative(*leader.get(q)?, false)
+                    .is_none()
+                    .then_some(i)
+            })
+    }
+
+    /// How far along `direction` of the independent coordinates, whose train turns at `rates` with it, the pose `q` can go
+    /// before a law or a rack ends, at most `most`.
+    pub fn room(&self, design: &Design, q: &[Vec<f64>], rates: &[Vec<f64>], most: f64) -> f64 {
+        let ends = self.walk.couplings.iter().filter_map(|c| {
+            let m = match (c.prescribed, c.inverse) {
+                (Some((_, leader)), _) => leader,
+                (None, Some(_)) => c.follower,
+                (None, None) => return None,
+            };
+            let (at, rate) = (*m.get(q)?, *m.get(rates)?);
+            if rate == 0.0 {
+                return None;
+            }
+            let range = design.motion_coordinate(m.slot(design)).range;
+            let mut room = range.map_or(most, |(lo, hi)| {
+                let end = if rate > 0. { hi } else { lo };
+                ((end - at) / rate).max(0.)
+            });
+            if let Some((i, _)) = c.prescribed {
+                let law = &design.couples.get(i)?.law;
+                let knot = law.at_knot(at);
+                let end = rate.signum() * f64::INFINITY;
+                let mut knots = law.breakpoints(knot.min(end), knot.max(end));
+                let next = if rate > 0. {
+                    knots.next()
+                } else {
+                    knots.next_back()
+                };
+                if let Some(next) = next {
+                    room = room.min(0.5 * (next - at) / rate);
+                }
+            }
+            Some(room)
+        });
+        ends.fold(most, f64::min)
+    }
+
+    /// Expand the independent coordinates before placing or measuring any member.
+    pub fn couple(&self, design: &Design, q: &mut [Vec<f64>]) -> Option<()> {
+        self.walk.couple(design, q)
     }
 
     pub fn placements(
@@ -1236,63 +1743,43 @@ impl StaticsWalk {
             };
             let e = c.error(&a.compose(&c.f_a), &b.compose(&c.f_b));
             rows.clear();
-            constrained_components(c.kind, &e, c.at, rows);
+            constrained_components(c.kind, &e, &c.at, rows);
             for (i, &v) in rows.iter().enumerate() {
-                let (kind, scale) = match (c.kind, c.joint, i) {
-                    (ConnectorKind::Nested, _, 2) => (
-                        StaticsConstraint::NestLift {
-                            connector: c.connector,
-                        },
-                        1.0,
-                    ),
-                    (ConnectorKind::Dovetail { .. }, _, 2) => (
-                        StaticsConstraint::UnmodeledReaction {
-                            connector: c.connector,
-                        },
-                        1.0,
-                    ),
-                    (ConnectorKind::Nested, _, 5)
+                let table = c.kind.table();
+                let (p, r) = table.rows();
+                let mut angular = i >= p;
+                let kind = match (c.kind, c.joint, i) {
+                    (ConnectorKind::Nested, _, 2) => StaticsConstraint::NestLift {
+                        connector: c.connector,
+                    },
+                    (ConnectorKind::Dovetail { .. }, _, 2)
                     | (
-                        ConnectorKind::Bolted { .. } | ConnectorKind::BoltedWithWasher { .. },
+                        ConnectorKind::Nested
+                        | ConnectorKind::Bolted { .. }
+                        | ConnectorKind::BoltedWithWasher { .. },
                         _,
                         5,
-                    )
-                    | (ConnectorKind::Rest { .. }, _, _) => (
-                        StaticsConstraint::UnmodeledReaction {
-                            connector: c.connector,
-                        },
-                        if i == 0 { 1.0 } else { ROT_SCALE_MM },
-                    ),
-                    (
-                        ConnectorKind::Pivot { .. } | ConnectorKind::Flexure { .. },
-                        Some(joint),
-                        5,
-                    ) => (
-                        StaticsConstraint::Driver {
-                            joint,
-                            component: 0,
-                        },
-                        ROT_SCALE_MM,
-                    ),
-                    (ConnectorKind::Slide { .. }, Some(joint), 4)
-                    | (ConnectorKind::Rail { .. }, Some(joint), 5) => (
-                        StaticsConstraint::Driver {
-                            joint,
-                            component: 0,
-                        },
-                        1.0,
-                    ),
-                    _ => {
-                        let rotational = match c.kind {
-                            ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => i >= 2,
-                            _ => i >= 3,
+                    ) => StaticsConstraint::UnmodeledReaction {
+                        connector: c.connector,
+                    },
+                    _ if table.support => StaticsConstraint::UnmodeledReaction {
+                        connector: c.connector,
+                    },
+                    (_, Some(joint), _) if i >= p + r => {
+                        let Some((component, _)) =
+                            c.at.iter()
+                                .enumerate()
+                                .filter(|(_, a)| a.is_some())
+                                .nth(i - p - r)
+                        else {
+                            return false;
                         };
-                        (
-                            StaticsConstraint::Closure,
-                            if rotational { ROT_SCALE_MM } else { 1.0 },
-                        )
+                        angular = table.motions().get(component).is_some_and(|m| m.angular());
+                        StaticsConstraint::Driver { joint, component }
                     }
+                    _ => StaticsConstraint::Closure,
                 };
+                let scale = if angular { ROT_SCALE_MM } else { 1.0 };
                 out.push((kind, v / scale));
             }
         }
@@ -1300,17 +1787,17 @@ impl StaticsWalk {
     }
 
     /// The members coordinate `index` (a joint coordinate of [`Self::coordinates`], or past
-    /// them a virtual one) moves: the children of the tree edges below the edges it turns.
+    /// them a virtual one) moves with all that follows it: the children of the tree edges below the edges they turn.
     pub fn moved_by(&self, index: usize) -> impl Iterator<Item = usize> + '_ {
-        self.reach
-            .get(index)
-            .into_iter()
+        std::iter::once(index)
+            .chain(self.followed_by(index))
+            .filter_map(|i| self.reach.get(i))
             .flat_map(|r| r.edges.iter().map(|&e| self.walk.tree[e].child))
     }
 
     /// The joints whose own coordinate changes when `coordinates` do, ascending: those they are of,
     /// and one that closes a loop when one of them moves only one of its sides.
-    pub fn joints_moved_by(&self, coordinates: &BTreeSet<usize>) -> Vec<usize> {
+    pub fn joints_moved_by(&self, design: &Design, coordinates: &BTreeSet<usize>) -> Vec<usize> {
         let own = coordinates.iter().filter_map(|&i| self.coordinates.get(i));
         let parted = |a: usize, b: usize| {
             coordinates.iter().any(|&i| {
@@ -1320,29 +1807,41 @@ impl StaticsWalk {
         };
         let closing = (self.walk.cuts.iter())
             .filter(|c| parted(c.member_a, c.member_b))
-            .filter_map(|c| c.joint);
-        let all: BTreeSet<usize> = own.map(|&(joint, _)| joint).chain(closing).collect();
+            .filter_map(|c| c.joint)
+            .flat_map(|j| design.motion_slots(j));
+        let followers = (coordinates.iter())
+            .flat_map(|&i| self.followed_by(i))
+            .filter_map(|i| self.motion(i));
+        let all: BTreeSet<usize> = own
+            .map(|&(joint, component)| MotionRef { joint, component })
+            .chain(followers)
+            .map(|m| {
+                if design.mech_joints[m.joint].kind.table().support {
+                    m.joint
+                } else {
+                    m.slot(design)
+                }
+            })
+            .chain(closing)
+            .collect();
         all.into_iter().collect()
     }
 
-    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` (a joint
-    /// coordinate of [`Self::coordinates`], or past them a virtual one), or it can move one
-    /// of the `watched` members: it is virtual (its own row), a driver (its own row), or it
+    /// Whether the rows of [`Self::constraints`] can depend on coordinate `index` of [`Self::delta`] itself, or it can
+    /// move one of the `watched` members: it is virtual (its own row), a driver (its own row), or it
     /// moves a member of a loop-closing cut or a watched one. A coordinate for which this is
     /// `false` moves only members no row reads — every row and every watched member's
     /// placement is the same, bit for bit, whatever its value (a placement is composed
     /// along the tree path from the root, and such a coordinate turns no edge on the path to
     /// any of them).
     pub fn observes(&self, index: usize, watched: &[bool]) -> bool {
-        let Some(&(joint, component)) = self.coordinates.get(index) else {
+        let Some(m) = self.motion(index) else {
             return true;
         };
         let Some(reach) = self.reach.get(index) else {
             return true;
         };
-        self.drivers
-            .iter()
-            .any(|&(j, c, _)| (j, c) == (joint, component))
+        (self.drivers.iter()).any(|&(j, c, _)| (j, c) == (m.joint, m.component))
             || !reach.cuts.is_empty()
             || reach.edges.iter().any(|&e| {
                 self.walk
@@ -1352,8 +1851,29 @@ impl StaticsWalk {
             })
     }
 
+    /// Trace measured motions back to their inputs in reverse train order.
+    pub fn with_followers(
+        &self,
+        seen: &[bool],
+        asked: impl Iterator<Item = MotionRef>,
+    ) -> BTreeSet<MotionRef> {
+        let mut needed: BTreeSet<_> = seen
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &yes)| self.motion(i).filter(|_| yes))
+            .chain(asked)
+            .collect();
+        for c in self.walk.couplings.iter().rev() {
+            if needed.contains(&c.follower) {
+                needed.extend(c.sources());
+            }
+        }
+        needed
+    }
+
     /// The placements and constraints after coordinate `index` (a joint coordinate of
-    /// [`Self::coordinates`], or past them a virtual one) alone moved from the sample
+    /// [`Self::coordinates`], or past them a virtual one, or past those one of [`Self::followers`]) alone moved, without
+    /// what follows it, from the sample
     /// `base_p` / `base_rows` was taken at: `q` / `virtual_q` are the moved coordinates.
     /// Only the members below the edges that coordinate turns are placed again, and only
     /// the cuts between them measured again — the very computation of a full walk
@@ -1370,10 +1890,9 @@ impl StaticsWalk {
         let mut p = base_p.to_vec();
         let mut out = base_rows.to_vec();
         let Some(reach) = self.reach.get(index) else {
-            return (
-                self.placements(design, q, virtual_q),
-                self.constraints(q, base_p, virtual_q),
-            );
+            let placements = self.placements(design, q, virtual_q);
+            let constraints = self.constraints(q, &placements, virtual_q);
+            return (placements, constraints);
         };
         for &e in &reach.edges {
             FastWalk::place_edge(design, &self.walk.tree[e], q, virtual_q, &mut p);
@@ -1433,59 +1952,19 @@ fn relative(solved: &crate::assembly::SolveResult, a: usize, b: usize) -> Transf
 /// frame seen from the first) for a connector of `kind`: what must be zero for the loop
 /// to close (positions in mm, rotations × `ROT_SCALE_MM`). A cut joint with a pose `at`
 /// also pins its coordinate.
-fn constrained_components(kind: ConnectorKind, e: &Transform, at: Option<f64>, out: &mut Vec<f64>) {
-    let p = e.trans;
-    let m = &e.rot;
-    let l = ROT_SCALE_MM;
-    let tilt = [m[0][2] * l, m[1][2] * l];
-    let spin = (m[1][0] - m[0][1]) / 2.0 * l;
-    match kind {
-        ConnectorKind::Flexure { .. } => {
-            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
-            if at.is_some() {
-                out.push(m[1][0].atan2(m[0][0]) * l);
-            }
-        }
-        ConnectorKind::Pivot { .. } => {
-            out.extend_from_slice(&[p[0], p[1], p[2], tilt[0], tilt[1]]);
-            if let Some(a) = at {
-                let th = m[1][0].atan2(m[0][0]);
-                out.push(wrap_angle(th - a) * l);
-            }
-        }
-        ConnectorKind::Slide { .. } => {
-            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1]]);
-            if let Some(a) = at {
-                out.push(p[2] - a);
-            }
-        }
-        ConnectorKind::Rail { .. } => {
-            out.extend_from_slice(&[p[0], p[1], tilt[0], tilt[1], spin]);
-            if let Some(a) = at {
-                out.push(p[2] - a);
-            }
-        }
-        ConnectorKind::Rest { .. } => out.extend_from_slice(&[p[2], tilt[0], tilt[1]]),
-        _ => {
-            let rv = [
-                (m[2][1] - m[1][2]) / 2.0 * l,
-                (m[0][2] - m[2][0]) / 2.0 * l,
-                (m[1][0] - m[0][1]) / 2.0 * l,
-            ];
-            out.extend_from_slice(&[p[0], p[1], p[2], rv[0], rv[1], rv[2]]);
-        }
-    }
+fn constrained_components(
+    kind: ConnectorKind,
+    e: &Transform,
+    at: &[Option<f64>],
+    out: &mut Vec<f64>,
+) {
+    kind.table().components(e, at, out);
 }
 
 /// Which rows of [`constrained_components`] are the components of one vector in the frame the
-/// error is read in: `(first row, how many)`.
-fn row_vectors(kind: ConnectorKind) -> [(usize, usize); 2] {
-    match kind {
-        ConnectorKind::Flexure { .. } | ConnectorKind::Pivot { .. } => [(0, 3), (3, 2)],
-        ConnectorKind::Slide { .. } | ConnectorKind::Rail { .. } => [(0, 2), (2, 2)],
-        ConnectorKind::Rest { .. } => [(1, 2), (1, 0)],
-        _ => [(0, 3), (3, 3)],
-    }
+/// error is read in, with the corresponding frame axes.
+fn row_vectors(kind: ConnectorKind) -> [(usize, &'static [usize]); 2] {
+    kind.table().vectors()
 }
 
 /// An angle wrapped into `(−π, π]`.
@@ -1513,10 +1992,10 @@ pub fn joint_values(
     values_of(design, graph, solved, &geared_pivots(design, graph))
 }
 
-/// Per mechanism joint, whether racks or other gears turn it or it turns them: its coordinate is then the
+/// Per motion, whether a train or law uses it: its coordinate is then the
 /// solver's own count, past any number of whole turns. Empty: there are none.
 pub(crate) fn geared_pivots(design: &Design, graph: &crate::assembly::AssemblyGraph) -> Vec<bool> {
-    if graph.racks.is_empty() && graph.gears.is_empty() {
+    if design.couples.is_empty() && graph.racks.is_empty() && graph.gears.is_empty() {
         return Vec::new();
     }
     let drawn = drawn(design);
@@ -1552,11 +2031,31 @@ pub(crate) fn values_of(
             continue;
         };
         let m = wa.inverse().compose(&wb);
-        let guess = solved.coords.get(j).and_then(|q| q.first().copied());
-        let mut read = read_coordinates(design, j, &m, guess);
-        if let (Some(true), Some(count), [x]) = (geared.get(j), guess, &mut read[..]) {
-            let turns = (count - *x) / std::f64::consts::TAU;
-            *x += std::f64::consts::TAU * turns.round();
+        let coords = solved.coords.get(j);
+        if coords.is_some_and(|q| !conn.kind.table().accepts(q)) {
+            continue;
+        }
+        let guess = coords.and_then(|q| q.first().copied());
+        let Some(mut read) = read_coordinates(design, j, &m, guess) else {
+            continue;
+        };
+        for (component, x) in read.iter_mut().enumerate() {
+            let m = MotionRef {
+                joint: j,
+                component,
+            };
+            if let (Some(true), Some(count)) = (geared.get(m.slot(design)), m.get(&solved.coords)) {
+                if design
+                    .couples
+                    .iter()
+                    .any(|c| c.leader == m || c.follower == m)
+                {
+                    *x = *count;
+                    continue;
+                }
+                let turns = (count - *x) / std::f64::consts::TAU;
+                *x += std::f64::consts::TAU * turns.round();
+            }
         }
         out[j] = Some(read);
     }
@@ -1570,24 +2069,24 @@ pub(crate) fn read_coordinates(
     j: usize,
     m: &Transform,
     guess: Option<f64>,
-) -> Vec<f64> {
-    let turn = m.rot[1][0].atan2(m.rot[0][0]);
-    match design.mech_joints[j].kind {
-        MechKind::Pivot | MechKind::Flexure { .. } => vec![turn],
-        MechKind::Slide | MechKind::Rail => vec![m.trans[2]],
-        MechKind::PathRail { rail } => match design.path_rails.get(rail) {
-            Some(r) => vec![r.coordinate(m, guess.unwrap_or(m.trans[2]))],
-            None => vec![m.trans[2]],
-        },
-        MechKind::Rest => vec![m.trans[0], m.trans[1], turn],
+) -> Option<Vec<f64>> {
+    let kind = design.mech_joints.get(j)?.kind;
+    if let Some(rail) = kind.path() {
+        let r = design.path_rails.get(rail)?;
+        return Some(vec![r.coordinate(m, guess.unwrap_or(m.trans[2]))]);
     }
+    kind.table().read(m)
 }
 
 /// A coordinate `x` of joint `spec` as its range has it: a pivot's turn is the same a full turn
 /// further, so it is taken nearest to the middle of the range.
 pub(crate) fn near_range(spec: &crate::ir::MechJoint, x: f64) -> f64 {
-    match spec.range {
-        Some((lo, hi)) if spec.kind == MechKind::Pivot => {
+    near_component(spec, 0, x)
+}
+
+pub(crate) fn near_component(spec: &crate::ir::MechJoint, c: usize, x: f64) -> f64 {
+    match spec.coordinate(c).range {
+        Some((lo, hi)) if spec.kind.table().periodic(c) => {
             let mid = (lo + hi) / 2.0;
             mid + wrap_angle(x - mid)
         }
@@ -1614,7 +2113,7 @@ pub fn range_diagnostics(
         let Some(conn) = design.connectors.get(e.connector) else {
             continue;
         };
-        let ConnectorKind::Rest { joint } = conn.kind else {
+        let Some(joint) = conn.kind.mech_joint().filter(|_| conn.kind.table().support) else {
             continue;
         };
         let Some(w) = crate::assembly::world_interface_frame(design, graph, solved, conn.a, e.a)
@@ -1641,36 +2140,75 @@ pub fn range_diagnostics(
         }
     }
     let geared = geared_pivots(design, graph);
-    let is_geared = |j: usize| geared.get(j).copied().unwrap_or(false);
+    let is_geared = |joint, component| {
+        geared
+            .get(MotionRef { joint, component }.slot(design))
+            .copied()
+            .unwrap_or(false)
+    };
     for (j, v) in (values_of(design, graph, solved, &geared).into_iter()).enumerate() {
         let spec = &design.mech_joints[j];
-        let (Some(v), Some((lo, hi))) = (v, spec.range) else {
+        let Some(v) = v else {
+            if spec.kind.table().may_be_singular()
+                && graph.edges.iter().any(|e| {
+                    design
+                        .connectors
+                        .get(e.connector)
+                        .and_then(|c| c.kind.mech_joint())
+                        == Some(j)
+                })
+            {
+                out.push(
+                    Diagnostic::error(
+                        "the joint coordinates are singular or the middle of three turns is outside -80° to 80°",
+                        spec.span,
+                    )
+                    .with_code("E0626"),
+                );
+            }
             continue;
         };
-        let x = match is_geared(j) {
-            true => v[0],
-            false => near_range(spec, v[0]),
-        };
-        if x < lo - 1e-7 || x > hi + 1e-7 {
-            let show = |v: f64| reported(design, j, v);
-            out.push(
-                crate::diag::Diagnostic::error(
-                    format!(
+        for (c, (&x, coordinate)) in v.iter().zip(spec.coordinates()).enumerate() {
+            let Some((lo, hi)) = coordinate.range else {
+                continue;
+            };
+            let x = if is_geared(j, c) {
+                x
+            } else {
+                near_component(spec, c, x)
+            };
+            if x < lo - 1e-7 || x > hi + 1e-7 {
+                let show = |v: f64| reported(design, j, c, v);
+                let name = if spec.kind.table().motions().len() > 1 {
+                    design.motion_name(
+                        crate::ir::MotionRef {
+                            joint: j,
+                            component: c,
+                        }
+                        .slot(design),
+                    )
+                } else {
+                    spec.kind.form().to_owned()
+                };
+                out.push(
+                    crate::diag::Diagnostic::error(
+                        format!(
                         "in this pose the `{}` is at {}, outside its range {} .. {}: the other \
                          {} push it past its stop",
-                        spec.kind.form(),
+                        name,
                         show(x),
                         show(lo),
                         show(hi),
-                        match is_geared(j) {
+                        match is_geared(j,c) {
                             true => "gears and racks of its train",
                             false => "joints of its loop",
                         }
                     ),
-                    spec.span,
-                )
-                .with_code("E0777"),
-            );
+                        spec.span,
+                    )
+                    .with_code("E0777"),
+                );
+            }
         }
     }
     out
@@ -1687,6 +2225,17 @@ pub(crate) fn split_drive_diagnostics(
     graphs: &[crate::assembly::AssemblyGraph],
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
+    for law in &design.couples {
+        if !graphs
+            .iter()
+            .any(|g| law.in_graph(&couple::joints(design, g)))
+        {
+            out.push(law.conflict(
+                "both motions must be in one emitted assembly",
+                design.mech_joints[law.leader.joint].span,
+            ));
+        }
+    }
     for (k, d) in design.rack_drives.iter().enumerate() {
         let seats = || {
             graphs
@@ -1765,14 +2314,9 @@ pub fn rack_drive_diagnostics(
             // silently.
             Err(NoTies::Absent { .. } | NoTies::Untied(_) | NoTies::Taken(_)) => continue,
         };
-        let range = match ways.range(design, ties.rail) {
+        let range = match ways.checked_range(design, ties.travel(), d.span) {
             Ok(range) => range,
-            Err(why) => {
-                let mut error =
-                    Diagnostic::error(format!("`rack_drive`: {why}"), d.span).with_code("E0777");
-                if let Some(m) = design.mech_joints.get(ties.rail) {
-                    error = error.with_label(Label::new(m.span, "the travel allowed here"));
-                }
+            Err(error) => {
                 out.push(error);
                 continue;
             }
@@ -2050,6 +2594,14 @@ pub(crate) fn solve_geometric_pose(
 }
 
 /// `route`: the one whose [`Route::overrides`] these are.
+fn fixed_coordinates(design: &Design) -> Vec<Vec<bool>> {
+    design
+        .mech_joints
+        .iter()
+        .map(|m| m.drivers().map(|a| a.is_some()).collect())
+        .collect()
+}
+
 fn geometric_pose(
     design: &Design,
     graph: &crate::assembly::AssemblyGraph,
@@ -2057,13 +2609,14 @@ fn geometric_pose(
     route: Option<&Route>,
 ) -> PoseSolution {
     let drawn = drawn(design);
-    let mut fixed: Vec<Vec<bool>> = (design.mech_joints.iter().zip(&drawn))
-        .map(|(m, q)| vec![m.at.is_some() && m.kind != MechKind::Rest; q.len()])
+    let mut fixed = fixed_coordinates(design);
+    let set: Vec<usize> = overrides
+        .iter()
+        .map(|&(joint, component, _)| MotionRef { joint, component }.slot(design))
         .collect();
-    let set: Vec<usize> = overrides.iter().map(|o| o.0).collect();
     let walk = FastWalk::led_by(design, graph, &drawn, &set);
     // No pivot of a train is moved from where it was asked to be: such a pose is not reached.
-    let judged = |mut pose: PoseSolution, wanted: &[(usize, f64)]| {
+    let judged = |mut pose: PoseSolution, wanted: &[(MotionRef, f64)]| {
         if !walk.couplings.is_empty() {
             let off = walk.off_train(design, &pose.coords, wanted);
             pose.residual = pose.residual.max(off);
@@ -2071,41 +2624,45 @@ fn geometric_pose(
         }
         pose
     };
-    let mut wanted: Vec<(usize, f64)> = (walk.couplings.iter())
+    let mut wanted: Vec<(MotionRef, f64)> = (walk.couplings.iter())
         .filter(|c| set.is_empty() || c.is_held(design, &set))
-        .filter_map(|c| Some((c.follower, design.mech_joints.get(c.follower)?.at?)))
+        .filter_map(|c| {
+            Some((
+                c.follower,
+                design.motion_coordinate(c.follower.slot(design)).at?,
+            ))
+        })
         .collect();
     // The coordinate of a joint that closes a loop is read from the parts around it.
-    let read = |q: &[Vec<f64>], all: &mut [Vec<f64>], which: &dyn Fn(usize) -> bool| {
+    let read = |q: &[Vec<f64>], all: &mut [Vec<f64>], which: &dyn Fn(usize, usize) -> bool| {
         let placed = walk.place(design, q);
         for cut in &walk.cuts {
-            let Some(j) = cut.joint.filter(|&j| which(j)) else {
+            let Some(j) = cut.joint else { continue };
+            if !(0..all[j].len()).any(|c| which(j, c)) {
                 continue;
-            };
+            }
             let guess = all[j].first().copied().unwrap_or(0.0);
-            let read = cut.read(design, j, &placed, guess);
-            if let (Some(x), [v]) = (read, &mut all[j][..]) {
-                *v = standing(&design.mech_joints[j], x);
+            if let Some(read) = cut.read_all(design, j, &placed, guess) {
+                for (c, (v, x)) in all[j].iter_mut().zip(read).enumerate() {
+                    if which(j, c)
+                        && !walk.prescribed_turn(
+                            design,
+                            MotionRef {
+                                joint: j,
+                                component: c,
+                            },
+                        )
+                    {
+                        *v = standing_at(&design.mech_joints[j], c, x);
+                    }
+                }
             }
         }
     };
-    // The way of every driver that closes a loop.
-    let cuts =
-        |from: &[Vec<f64>], fixed: &[Vec<bool>], to: &[Vec<f64>]| -> Vec<Option<(f64, f64)>> {
-            let way = |cut: &CutEdge| {
-                let j = cut.joint?;
-                let driven =
-                    design.mech_joints.get(j)?.kind != MechKind::Rest && *fixed.get(j)?.first()?;
-                driven.then_some((*from.get(j)?.first()?, *to.get(j)?.first()?))
-            };
-            walk.cuts.iter().map(way).collect()
-        };
-
     let to = full_coords(design, &[]);
     let mut first = drawn.clone();
-    read(&drawn, &mut first, &|j| design.mech_joints[j].at.is_some());
-    let drivers = cuts(&first, &fixed, &to);
-    let leg = Leg::new(design, &walk, fixed.clone(), first, to.clone(), drivers);
+    read(&drawn, &mut first, &|j, c| fixed[j][c]);
+    let leg = Leg::new(design, &walk, fixed.clone(), first, to.clone());
     let mut work = Work::of_a_pose();
     let even = || leg.ramp(drawn.clone());
     let (mut built, stop) = match leg.follow(&drawn, &mut work, &even) {
@@ -2113,7 +2670,11 @@ fn geometric_pose(
         Err(end) => {
             let NotFollowed { s, why, beyond, .. } = end;
             let drivers = leg.drivers_of(&end.parting).into_iter();
-            let at = drivers.map(|j| (j, 0, leg.driver(j, 0, s))).collect();
+            let at = drivers
+                .flat_map(|j| (0..fixed[j].len()).map(move |c| (j, c)))
+                .filter(|&(j, c)| fixed[j][c])
+                .map(|(j, c)| (j, c, leg.driver(j, c, s)))
+                .collect();
             (even(), Some(Stop { why, at, beyond }))
         }
     };
@@ -2126,34 +2687,38 @@ fn geometric_pose(
     let mut from = if closed { built } else { drawn };
     let mut to = if closed { from.clone() } else { to };
     let tree = from.clone();
-    read(&tree, &mut from, &|j| {
-        let asked = overrides.iter().any(|&(k, _, _)| k == j);
-        asked && !(closed && design.mech_joints[j].at.is_some())
+    read(&tree, &mut from, &|j, c| {
+        let asked = overrides.iter().any(|&(k, i, _)| (k, i) == (j, c));
+        asked && !(closed && fixed[j][c])
     });
     // (A pivot that gears turn, or that turns them, is not at the same place a whole turn on: they are elsewhere.)
-    let counted = match graph.gears.is_empty() && graph.racks.is_empty() {
-        true => Vec::new(),
-        false => walk.geared(design),
-    };
+    let counted =
+        match design.couples.is_empty() && graph.gears.is_empty() && graph.racks.is_empty() {
+            true => Vec::new(),
+            false => walk.geared(design),
+        };
     for &(j, c, v) in overrides {
         if let (Some(from), Some(to), Some(f)) = (
             from.get(j).and_then(|q| q.get(c)),
             to.get_mut(j).and_then(|q| q.get_mut(c)),
             fixed.get_mut(j).and_then(|q| q.get_mut(c)),
         ) {
-            let whole = counted.get(j).copied().unwrap_or(false);
+            let m = MotionRef {
+                joint: j,
+                component: c,
+            };
+            let whole = counted.get(m.slot(design)).copied().unwrap_or(false);
             *to = if whole {
                 v
             } else {
-                asked(&design.mech_joints[j], *from, v)
+                asked(&design.mech_joints[j], c, *from, v)
             };
             *f = true;
-            wanted.push((j, *to));
+            wanted.push((m, *to));
         }
     }
     let motion = |from: &[Vec<f64>], to: Vec<Vec<f64>>| {
-        let drivers = cuts(from, &fixed, &to);
-        Leg::new(design, &walk, fixed.clone(), from.to_vec(), to, drivers)
+        Leg::new(design, &walk, fixed.clone(), from.to_vec(), to)
     };
     let leg = motion(&from, to.clone());
     let even = || leg.ramp(from.clone());
@@ -2197,21 +2762,21 @@ fn geometric_pose(
 
 /// The coordinate of joint `spec` read as `x` off two frames: a pivot's turn shows there only up
 /// to whole turns, so it is taken in its range.
-fn standing(spec: &crate::ir::MechJoint, x: f64) -> f64 {
-    if holds(spec, x) {
+fn standing_at(spec: &crate::ir::MechJoint, c: usize, x: f64) -> f64 {
+    if holds(spec, c, x) {
         x
     } else {
-        near_range(spec, x)
+        near_component(spec, c, x)
     }
 }
 
 /// The value `v` asked for of joint `spec`, which stands at `x`. A turn that is not in the range
 /// was read off frames as well: the one next to `x` is meant.
-fn asked(spec: &crate::ir::MechJoint, x: f64, v: f64) -> f64 {
+fn asked(spec: &crate::ir::MechJoint, c: usize, x: f64, v: f64) -> f64 {
     let next = x + wrap_angle(v - x);
-    let meant = match spec.range {
-        _ if spec.kind != MechKind::Pivot => true,
-        Some(_) => holds(spec, v),
+    let meant = match spec.coordinate(c).range {
+        _ if !spec.kind.table().periodic(c) => true,
+        Some(_) => holds(spec, c, v),
         None => (next - x).abs() > 1e-9,
     };
     if meant {
@@ -2222,8 +2787,8 @@ fn asked(spec: &crate::ir::MechJoint, x: f64, v: f64) -> f64 {
 }
 
 /// Whether `x` is in the range of joint `spec`.
-fn holds(spec: &crate::ir::MechJoint, x: f64) -> bool {
-    (spec.range).is_some_and(|(lo, hi)| x >= lo - 1e-9 && x <= hi + 1e-9)
+fn holds(spec: &crate::ir::MechJoint, c: usize, x: f64) -> bool {
+    (spec.coordinate(c).range).is_some_and(|(lo, hi)| x >= lo - 1e-9 && x <= hi + 1e-9)
 }
 
 /// The forward-difference Jacobian (row-major, `m × n`) of the residuals `r0` at `q`
@@ -2256,6 +2821,19 @@ fn jacobian_by(
 ) -> Vec<f64> {
     let (m, n) = (r0.len(), unknowns.len());
     let mut jac = vec![0.0; m * n];
+    // A table endpoint or a rack stop may only admit the inward difference.
+    let step = |(j, k): (usize, usize)| {
+        if walk.couplings.is_empty() {
+            return by;
+        }
+        let mut trial = q.to_vec();
+        trial[j][k] += by;
+        if walk.couple(design, &mut trial).is_some() {
+            by
+        } else {
+            -by
+        }
+    };
     let mut qq = q.to_vec();
     // (Without an unknown there is no column: the check below would call itself for ever.)
     if n > 0 && reach.len() == n && r0.iter().all(|v| v.is_finite()) {
@@ -2275,6 +2853,7 @@ fn jacobian_by(
                 if reach.cuts.is_empty() {
                     continue;
                 }
+                let by = step(unknown);
                 walk.nudged(design, &mut qq, (unknown, reach, by), (&p0, &mut p), |p| {
                     for &ci in &reach.cuts {
                         let (Some(edge), Some(Some((start, len)))) =
@@ -2302,6 +2881,7 @@ fn jacobian_by(
         }
     }
     for (k, &(j, c)) in unknowns.iter().enumerate() {
+        let by = step((j, c));
         let saved = qq[j][c];
         qq[j][c] = saved + by;
         let r1 = walk.residuals(design, &qq);
@@ -2323,6 +2903,7 @@ pub(crate) fn levenberg_marquardt(
     iterations: usize,
 ) -> usize {
     let n = unknowns.len();
+    walk.backdrive_cuts(design, q, unknowns);
     let mut r = walk.residuals(design, q);
     let mut cost: f64 = r.iter().map(|v| v * v).sum();
     let mut lambda = 1e-6;
@@ -2361,6 +2942,28 @@ pub(crate) fn levenberg_marquardt(
             let mut trial = q.to_vec();
             for (k, &(j, c)) in unknowns.iter().enumerate() {
                 trial[j][c] += delta[k];
+            }
+            let reverses = walk.couplings.iter().any(|c| {
+                let Some((i, m)) = c.prescribed else {
+                    return false;
+                };
+                let law = &design.couples[i].law;
+                if !matches!(law, couple::Law::Formula(_)) {
+                    return false;
+                }
+                let (a, b) = (q[m.joint][m.component], trial[m.joint][m.component]);
+                a != b
+                    && (design
+                        .motion_coordinate(m.slot(design))
+                        .range
+                        .is_some_and(|(lo, hi)| b < lo || b > hi)
+                        || law
+                            .bounds(a.min(b), a.max(b))
+                            .is_none_or(|v| v.slope.lo < 0. && v.slope.hi > 0.))
+            });
+            if reverses {
+                lambda *= 10.;
+                continue;
             }
             let rt = walk.residuals(design, &trial);
             let ct: f64 = rt.iter().map(|v| v * v).sum();
@@ -2429,9 +3032,66 @@ pub(crate) fn solve_dense(a: &[f64], b: &[f64], n: usize) -> Option<Vec<f64>> {
     Some(x)
 }
 
+/// An unbounded coordinate used to place a member needs an independent
+/// closure equation, with the drives at their chosen values.
+pub(crate) fn loose_link(
+    design: &Design,
+    graph: &crate::assembly::AssemblyGraph,
+    solved: &crate::assembly::SolveResult,
+) -> Option<(usize, usize)> {
+    if !graph.edges.iter().any(|e| {
+        matches!(
+            design.connectors[e.connector].kind,
+            ConnectorKind::Motions { .. }
+        ) && !solved.redundant_connectors.contains(&e.connector)
+    }) {
+        return None;
+    }
+    let walk = FastWalk::build(design, graph, &solved.coords);
+    let mut unknowns = Vec::new();
+    for e in &walk.tree {
+        let EdgeMotion::Joint { joint, .. } = e.motion else {
+            continue;
+        };
+        let spec = &design.mech_joints[joint];
+        if matches!(spec.kind, MechKind::Motions(_)) {
+            for i in 0..coordinate_count(spec.kind) {
+                let c = spec.coordinate(i);
+                let motion = MotionRef {
+                    joint,
+                    component: i,
+                };
+                if c.range.is_none() && c.at.is_none() && walk.coupling(motion).is_none() {
+                    unknowns.push((joint, i));
+                }
+            }
+        }
+    }
+    let first = unknowns.first().copied()?;
+    let residuals = walk.residuals(design, &solved.coords);
+    let (m, n) = (residuals.len(), unknowns.len());
+    if m < n || m.checked_mul(n).is_none() {
+        return Some(first);
+    }
+    let reach: Vec<_> = unknowns.iter().map(|&(j, _)| walk.reach(j)).collect();
+    let jac = jacobian(
+        design,
+        &walk,
+        &solved.coords,
+        (&unknowns, &reach),
+        &residuals,
+    );
+    let rank = numeric_rank(&jac, m, n);
+    if rank < n {
+        Some(first)
+    } else {
+        None
+    }
+}
+
 /// The numeric rank of a row-major `m × n` matrix (Gaussian elimination with full
 /// column pivot search per step; tolerance relative to the largest entry).
-fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
+pub(crate) fn numeric_rank(a: &[f64], m: usize, n: usize) -> usize {
     let mut w = a.to_vec();
     let scale = w.iter().fold(0.0_f64, |s, v| s.max(v.abs()));
     if scale == 0.0 {

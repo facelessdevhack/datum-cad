@@ -52,6 +52,17 @@ pub fn print_motion(
     r: &datum_core::motion_check::MotionReport,
     emit: usize,
 ) -> Vec<gaps::Way> {
+    let on = datum_core::retention::RetentionReport::default().support(design, graph);
+    print_motion_on(design, graph, r, emit, &on)
+}
+
+pub fn print_motion_on(
+    design: &datum_core::ir::Design,
+    graph: &datum_core::assembly::AssemblyGraph,
+    r: &datum_core::motion_check::MotionReport,
+    emit: usize,
+    support: &datum_core::retention::Support,
+) -> Vec<gaps::Way> {
     use datum_core::discharge::Status;
     use datum_core::motion_check::Shown;
     let names = datum_core::assembly::member_display_names(design, graph);
@@ -75,7 +86,8 @@ pub fn print_motion(
     let mut ways = Vec::new();
     for s in &r.sweeps {
         let spec = &design.mech_joints[s.joint];
-        let unit = |v: f64| Shown::of(design, s.joint).text(v);
+        let driver = s.driver().slot(design);
+        let unit = |v: f64| Shown::of(design, driver).text(v);
         let certified = s
             .pairs
             .iter()
@@ -86,35 +98,53 @@ pub fn print_motion(
             .iter()
             .filter(|p| p.status == Status::Pass && !p.certified)
             .count();
-        report::finding("motion", s.status(), s.status().tag(), format_args!("motion of {} #{} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample",
-            spec.kind.form(),
-            s.joint,
+        let basis = support.motion(design, graph, s);
+        let mut assumed = String::new();
+        for law in support.laws(design, graph, s) {
+            assumed.push_str(&format!(", assumes {}", law.assumption().what));
+        }
+        let condition = if basis == datum_core::basis::Basis::Proven {
+            ""
+        } else {
+            " if the listed holds stand"
+        };
+        report::finding_on("motion", s.status(), s.status().tag(), format_args!("motion of {} from {} to {} ({} samples, {} joint(s) moving with it): {} moving pair(s) certified clear, {} clear at every sample{condition}{assumed}",
+            design.motion_name(driver),
             unit(s.lo),
             unit(s.hi),
             s.samples,
             s.moved_with.len(),
             certified,
-            sampled));
+            sampled),basis);
         for p in &s.pairs {
             if p.status != Status::Pass {
-                report::finding(
+                report::finding_on(
                     "motion",
                     p.status,
                     &format!("  {}", p.status.tag()),
                     format_args!("`{}` / `{}` — {}", nm(p.a), nm(p.b), p.detail),
+                    basis,
                 );
             }
         }
         for (k, q, v) in &s.out_of_range {
-            let kspec = &design.mech_joints[*k];
+            let witness = if design
+                .couples
+                .iter()
+                .any(|c| c.follower == design.motion_ref(*k))
+            {
+                Shown::of(design, driver).witness(*q)
+            } else {
+                unit(*q)
+            };
             report::finding(
                 "motion",
                 Status::Fail,
                 "  FAIL",
                 format_args!(
-                    "{} #{k} leaves its range at driver {} (it reaches {})",
-                    kspec.kind.form(),
-                    unit(*q),
+                    "{} leaves its range at driver {} (it reaches {})",
+                    design.motion_name(*k),
+                    witness,
                     Shown::of(design, *k).text(*v)
                 ),
             );
@@ -144,7 +174,7 @@ pub fn print_motion(
                 format_args!("{}", u.text(unit)),
             );
         }
-        if spec.range.is_none() && s.status() != Status::Pass {
+        if spec.coordinate(s.component).range.is_none() && s.status() != Status::Pass {
             report::line(format_args!(
                 "  note: {} #{} turns a train of gears and has no range, so it is turned until all gears stand as \
                  before. {}",
@@ -154,15 +184,19 @@ pub fn print_motion(
             ));
         }
         gaps::Others::of(s, &named).print(design, s, nm);
-        ways.extend(gaps::ways(design, s, &required, emit, nm));
+        let mut seen = gaps::ways(design, s, &required, emit, nm);
+        for way in &mut seen {
+            way.basis = basis;
+        }
+        ways.extend(seen);
         // No `at` names the drive: say how far the one taken for it takes the others.
         if !s.partly.is_empty() {
             let part = |&(k, from, to): &(usize, f64, f64)| {
-                let (kspec, shown) = (&design.mech_joints[k], Shown::of(design, k));
+                let (kspec, shown) = (design.motion_coordinate(k), Shown::of(design, k));
                 let (lo, hi) = kspec.range.unwrap_or((from, to));
                 format!(
-                    "{} #{k} moves from {} to {} of its {} to {}",
-                    kspec.kind.form(),
+                    "{} moves from {} to {} of its {} to {}",
+                    design.motion_name(k),
                     shown.text(from),
                     shown.text(to),
                     shown.text(lo),
@@ -171,9 +205,8 @@ pub fn print_motion(
             };
             let parts: Vec<String> = s.partly.iter().map(part).collect();
             report::line(format_args!(
-                "  note: driven by {} #{} (no `at` names the drive): {}",
-                spec.kind.form(),
-                s.joint,
+                "  note: driven by {} (no `at` names the drive): {}",
+                design.motion_name(driver),
                 parts.join(", ")
             ));
         }

@@ -283,7 +283,10 @@ impl<'a> Scene<'a> {
 
     pub(super) fn unswept(&self, ranged: &[usize]) -> Vec<Diagnostic> {
         let mut out = self.base_poses.diagnostics.clone();
-        if !ranged.iter().any(|&j| self.has_driver(j)) {
+        if !ranged
+            .iter()
+            .any(|&s| self.has_driver(self.design.motion_ref(s).joint))
+        {
             let sides = self.rigid_sides(None, &[]);
             let unswept = self
                 .graph
@@ -334,17 +337,17 @@ impl<'a> Scene<'a> {
 
     pub(super) fn check_sweep(
         &self,
-        driver: usize,
+        driver: crate::ir::MotionRef,
         motion: Option<&BoundedMotion>,
         (qs, samples): (&[f64], &[Sample]),
         determined: Option<&[bool]>,
         pose_at: &mut dyn FnMut(f64) -> Option<Vec<Option<Transform>>>,
         backend: &mut impl GeometryBackend,
     ) -> (Vec<SpringRange>, Vec<Diagnostic>) {
-        if !self.has_driver(driver) {
+        if !self.has_driver(driver.joint) {
             return Default::default();
         }
-        let Some(joint) = self.design.mech_joints.get(driver) else {
+        let Some(joint) = self.design.mech_joints.get(driver.joint) else {
             return Default::default();
         };
         let mut probe = SweepProbe {
@@ -620,7 +623,9 @@ fn pinned(design: &Design, kind: ConnectorKind) -> bool {
     kind.mech_joint()
         .and_then(|j| design.mech_joints.get(j))
         .is_some_and(|j| {
-            j.kind != MechKind::Rest && j.range.map_or(j.at.is_some(), |(lo, hi)| lo == hi)
+            !j.kind.table().support
+                && j.coordinates()
+                    .all(|c| c.range.map_or(c.at.is_some(), |(lo, hi)| lo == hi))
         })
 }
 
@@ -795,7 +800,7 @@ impl Scene<'_> {
                 .is_some_and(|c| c.kind.mech_joint() == Some(driver))
         });
         let edge = *edges.next()?;
-        if edges.next().is_some() || kind == MechKind::Rest {
+        if edges.next().is_some() || kind.table().motions().len() != 1 {
             return None;
         }
         let sides = self.rigid_sides(Some(edge), held);
@@ -1099,7 +1104,7 @@ impl TranslatedSpring {
 
 struct SweepProbe<'s, 'd, B> {
     scene: &'s Scene<'d>,
-    driver: usize,
+    driver: crate::ir::MotionRef,
     kind: MechKind,
     motion: Option<&'s BoundedMotion>,
     /// Which members the sweep's loops and driver place ([`super::statics`]'s kinematic
@@ -1208,16 +1213,16 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
     }
 
     fn at_driver(&self, mut diagnostic: Diagnostic, a: f64, b: f64) -> Diagnostic {
-        let unit = if self.kind == MechKind::Pivot {
+        let unit = if self.kind.angular(self.driver.component) {
             "rad"
         } else {
             "mm"
         };
         diagnostic.message.push_str(&format!(
             " at driver #{} {a:.6}..{b:.6} {unit}",
-            self.driver
+            self.driver.number(self.scene.design)
         ));
-        if let Some(joint) = self.scene.design.mech_joints.get(self.driver) {
+        if let Some(joint) = self.scene.design.mech_joints.get(self.driver.joint) {
             diagnostic = diagnostic.with_label(Label::new(joint.span, "motion driver"));
         }
         diagnostic
@@ -1255,7 +1260,7 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if crate::ride_assembly::profiling() && measured + reused > 0 {
             eprintln!(
                 "[assembly-profile]     springs of joint {}: {} finished poses measured, {reused} reused",
-                self.driver, measured
+                self.driver.number(self.scene.design), measured
             );
         }
         let certified = proven && self.diagnostics.is_empty();
@@ -1790,13 +1795,19 @@ impl<B: GeometryBackend> SweepProbe<'_, '_, B> {
         if SpringBindings::new(self.scene.design, self.scene.graph)
             .pivot(site)
             .ok()?
-            != self.driver
+            != self.driver.joint
         {
             return None;
         }
         let first = pts.first()?.q;
         let last = pts.last()?.q;
-        let q = self.scene.base.coords.get(self.driver)?.first().copied()?;
+        let q = self
+            .scene
+            .base
+            .coords
+            .get(self.driver.joint)?
+            .get(self.driver.component)
+            .copied()?;
         let wind0 = pose.wind() - q;
         let mut finished = self.scene.base_poses.clone();
         let mark = self.backend.arena_mark();
@@ -2102,8 +2113,9 @@ impl<B: GeometryBackend> Sampler for SweepProbe<'_, '_, B> {
                         solved
                             .coords
                             .resize(self.scene.design.mech_joints.len(), Vec::new());
-                        if let Some(coord) = solved.coords.get_mut(self.driver) {
-                            coord.push(q);
+                        if let Some(coord) = solved.coords.get_mut(self.driver.joint) {
+                            coord.resize(self.driver.component + 1, 0.0);
+                            coord[self.driver.component] = q;
                         }
                     }
                     let poses = self.scene.finished_seats.resolve(

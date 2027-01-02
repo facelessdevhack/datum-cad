@@ -189,8 +189,8 @@ fn swept(ranges: [(f64, f64); 3], order: [usize; 3]) -> Vec<(f64, f64, bool)> {
     };
     let (motions, _) = choose(&posing, &ranged, &values, usize::MAX);
     let mut drives: Vec<&Drive> = motions.iter().flat_map(|(_, d)| d).collect();
-    drives.sort_by_key(|d| order[d.joint]);
-    let joints: Vec<usize> = drives.iter().map(|d| order[d.joint]).collect();
+    drives.sort_by_key(|d| order[d.motion.joint]);
+    let joints: Vec<usize> = drives.iter().map(|d| order[d.motion.joint]).collect();
     assert_eq!(joints, [0, 1, 2], "{ranges:?} {order:?}");
     let told = |d: &&Drive| (d.range.0, d.range.1, d.undersampled.is_some());
     drives.iter().map(told).collect()
@@ -289,4 +289,48 @@ fn a_turn_is_counted_as_the_source_does() {
             }
         }
     }
+}
+
+#[test]
+fn the_drive_covers_only_the_visited_range() {
+    // At 0, 1, 0 mm the greatest visited displacement is 1 mm in either direction.
+    for sign in [-1., 1.] {
+        let code = include_str!("../../../tests/fixtures/couple_stop.datum")
+            .replace("0mm,5mm);", "-2mm,2mm);")
+            .replace("(10.5deg,5mm)", &format!("(10.5deg,{sign}mm)"))
+            .replace("(360deg,0mm)", &format!("(360deg,{}mm)", 2. * sign));
+        let design = design_of(&code);
+        let sample = |angle: f64, value| vec![Some(angle.to_radians()), Some(value)];
+        let ends = [sample(10., 0.), sample(11., 0.)];
+        let travel = visited(
+            &design,
+            &[ends[0].clone(), sample(10.5, sign), ends[1].clone()],
+        )[1]
+        .expect("three poses");
+        // The 10.5° knot is reached between 10° and 11°, the larger lift at 360° is not.
+        assert_eq!(visited(&design, &ends)[1], Some(travel));
+        let gap = [ends[0].clone(), vec![], ends[1].clone()];
+        assert!(
+            !visited(&design, &gap)[1]
+                .expect("two isolated poses")
+                .covers((-1., 0.))
+                && !visited(&design, &gap)[1]
+                    .expect("two isolated poses")
+                    .covers((0., 1.))
+        );
+        assert!(travel.covers((sign.min(0.), sign.max(0.))));
+        assert!(!travel.covers((2. * sign.min(0.), 2. * sign.max(0.))));
+    }
+}
+
+#[test]
+fn a_linkage_keeps_the_neighbour_allowance_for_coverage() {
+    // At an interior maximum the old linkage allowance is max(0.209518 - 0.206, 0.209518 - 0.207).
+    // That covers the extra 0.001482 mm up to the stated 0.211 mm end.
+    let (design, _) = wedge([1., 0.211, 2.], "", [0, 1, 2]);
+    let values: Vec<_> = [0., 0.206, 0.209518, 0.207, 0.]
+        .into_iter()
+        .map(|v| vec![None, Some(v), None])
+        .collect();
+    assert!(partly(&design, (0, 0., 1.), &[0, 1], &visited(&design, &values)).is_empty());
 }
